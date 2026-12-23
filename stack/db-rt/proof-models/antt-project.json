@@ -1,0 +1,8 @@
+{
+  "name": "db_rt_proofs",
+  "mounts": {
+    "std": "../../../antt/lib",
+    "native": "../../../antt/lib/native"
+  },
+  "native-extensions": ["nat"]
+}
