@@ -119,56 +119,212 @@ for ((i = ${#CRATES[@]} - 1; i >= 0; i--)); do
   fi
 done
 rebuilt=" "
+selected=()
+stale_list=" "
 for spec in "${CRATES[@]}"; do
   IFS=: read -r folder name deps <<< "$spec"
   if [ $# -gt 0 ] && [[ $needed != *" $name "* ]]; then
     continue
   fi
-  externs=()
   stale=
   # Without STACK_REUSE every library is built; with it, only those the change reaches.
   if [ -z "${STACK_REUSE:-}" ] || [ "$folder" = "${STACK_DIRTY:-}" ]; then
     stale=1
   fi
   for dep in ${deps//,/ }; do
-    externs+=(--extern "$dep=$out/lib$dep.rlib")
     if [[ $rebuilt == *" $dep "* ]]; then
       stale=1
     fi
   done
   if [ -n "$stale" ]; then
     rebuilt+="$name "
+    stale_list+="$name "
   elif [[ $want == *" $folder "* ]]; then
     printf 'test.sh: STACK_DIRTY=%q does not reach %s, so its tests would run on the clean code\n' "${STACK_DIRTY:-}" "$folder" >&2
     exit 2
+  else
+    ln -sf "$STACK_REUSE/lib$name.rlib" "$out/lib$name.rlib"
   fi
+  selected+=("$spec")
+done
+
+# Parallelism: STACK_JOBS (default: min(cpu_count, 8); STACK_JOBS=1 runs serially).
+if [ -n "${STACK_JOBS:-}" ]; then
+  jobs=$STACK_JOBS
+else
+  if command -v nproc > /dev/null 2>&1; then
+    jobs=$(nproc)
+  elif command -v sysctl > /dev/null 2>&1; then
+    jobs=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
+  else
+    jobs=4
+  fi
+  if [ "$jobs" -gt 8 ]; then
+    jobs=8
+  fi
+fi
+if [ "$jobs" -lt 1 ]; then
+  jobs=1
+fi
+
+run_one_crate() {
+  local folder=$1 name=$2 deps=$3 do_build=$4 do_test=$5 log=$6
+  local externs=() dep
+  for dep in ${deps//,/ }; do
+    externs+=(--extern "$dep=$out/lib$dep.rlib")
+  done
   # STACK_RUSTFLAGS adds flags, e.g. "-C opt-level=3" for a release build.
-  flags=(--edition 2024 -D warnings -L "$out" ${externs[@]+"${externs[@]}"} ${STACK_RUSTFLAGS:-})
+  local flags=(--edition 2024 -D warnings -L "$out" ${externs[@]+"${externs[@]}"} ${STACK_RUSTFLAGS:-})
   # Crypto's own flags only when the caller gave none: rustc takes the last of
   # two equal -C options, so adding them after the caller's would turn a
   # release build into opt-level 1 with debug assertions.
   if [ "$name" = crypto ] && [ -z "${STACK_RUSTFLAGS:-}" ]; then
     flags+=(-C opt-level=1 -C debug-assertions=on)
   fi
-  if [ -n "$stale" ]; then
-    rustc "${flags[@]}" --crate-type rlib --crate-name "$name" "$folder/src/lib.rs" -o "$out/lib$name.rlib"
+  local rc=0
+  if [ "$do_build" -eq 1 ] && [ "$do_test" -eq 1 ]; then
+    # Build rlib and test binary concurrently; neither reads the other.
+    local lib_rc=0 test_rc=0
+    rustc "${flags[@]}" --crate-type rlib --crate-name "$name" "$folder/src/lib.rs" -o "$out/lib$name.rlib" >> "$log" 2>&1 &
+    local pid_lib=$!
+    rustc "${flags[@]}" --test --crate-name "$name" "$folder/src/lib.rs" -o "$out/$name-tests" >> "$log" 2>&1 &
+    local pid_test=$!
+    wait "$pid_lib" || lib_rc=$?
+    wait "$pid_test" || test_rc=$?
+    if [ "$lib_rc" -ne 0 ]; then
+      return "$lib_rc"
+    fi
+    if [ "$test_rc" -ne 0 ]; then
+      return "$test_rc"
+    fi
+    local bin_pid="" bin_rc=0
+    if [ -f "$folder/src/main.rs" ]; then
+      rustc "${flags[@]}" --extern "$name=$out/lib$name.rlib" --crate-type bin --crate-name "$name" "$folder/src/main.rs" -o "$out/$name" >> "$log" 2>&1 &
+      bin_pid=$!
+    fi
+    echo "== $folder" >> "$log"
+    "$out/$name-tests" -q >> "$log" 2>&1 || rc=$?
+    if [ -n "$bin_pid" ]; then
+      wait "$bin_pid" || bin_rc=$?
+      if [ "$rc" -eq 0 ] && [ "$bin_rc" -ne 0 ]; then
+        rc=$bin_rc
+      fi
+    fi
   else
-    ln -sf "$STACK_REUSE/lib$name.rlib" "$out/lib$name.rlib"
-  fi
-  if [ -n "${STACK_BUILD_ONLY:-}" ]; then
-    :
-  elif [ $# -eq 0 ] || [[ $want == *" $folder "* ]]; then
-    rustc "${flags[@]}" --test --crate-name "$name" "$folder/src/lib.rs" -o "$out/$name-tests"
-    echo "== $folder"
-    "$out/$name-tests" -q
+    if [ "$do_build" -eq 1 ]; then
+      rustc "${flags[@]}" --crate-type rlib --crate-name "$name" "$folder/src/lib.rs" -o "$out/lib$name.rlib" >> "$log" 2>&1 || return $?
+    fi
+    if [ "$do_test" -eq 1 ]; then
+      rustc "${flags[@]}" --test --crate-name "$name" "$folder/src/lib.rs" -o "$out/$name-tests" >> "$log" 2>&1 || return $?
+      echo "== $folder" >> "$log"
+      "$out/$name-tests" -q >> "$log" 2>&1 || rc=$?
+    fi
+    if [ "$do_build" -eq 1 ] && [ -f "$folder/src/main.rs" ]; then
+      rustc "${flags[@]}" --extern "$name=$out/lib$name.rlib" --crate-type bin --crate-name "$name" "$folder/src/main.rs" -o "$out/$name" >> "$log" 2>&1 || {
+        local brc=$?
+        [ "$rc" -eq 0 ] && rc=$brc
+      }
+    fi
   fi
   # The grammar's proofs have to be about the request heads that the tests use (http/README.md).
   # controls.py tests a copy of this folder alone, which has no grammar beside it.
-  if [ "$folder" = http ] && [ -d ../rattle/examples/http ]; then
-    python3 -B http/heads.py
+  if [ "$rc" -eq 0 ] && [ "$folder" = http ] && [ -d ../rattle/examples/http ]; then
+    python3 -B http/heads.py >> "$log" 2>&1 || rc=$?
   fi
-  # A crate with a src/main.rs is also a program: build it, linked to its library.
-  if [ -n "$stale" ] && [ -f "$folder/src/main.rs" ]; then
-    rustc "${flags[@]}" --extern "$name=$out/lib$name.rlib" --crate-type bin --crate-name "$name" "$folder/src/main.rs" -o "$out/$name"
+  return "$rc"
+}
+
+if [ "$jobs" -eq 1 ]; then
+  # Exact serial path (STACK_JOBS=1).
+  for spec in ${selected[@]+"${selected[@]}"}; do
+    IFS=: read -r folder name deps <<< "$spec"
+    do_build=0
+    do_test=0
+    [[ $stale_list == *" $name "* ]] && do_build=1
+    if [ -z "${STACK_BUILD_ONLY:-}" ] && { [ $# -eq 0 ] || [[ $want == *" $folder "* ]]; }; then
+      do_test=1
+    fi
+    log="$out/.log-$name"
+    : > "$log"
+    rc=0
+    run_one_crate "$folder" "$name" "$deps" "$do_build" "$do_test" "$log" || rc=$?
+    cat "$log"
+    rm -f "$log"
+    [ "$rc" -eq 0 ] || exit "$rc"
+  done
+  exit 0
+fi
+
+# Parallel DAG wave execution (bash 3.2 compatible: no associative arrays, no wait -n).
+logdir=$(mktemp -d "$out/.logs.XXXXXX")
+trap 'rm -rf "$logdir"' EXIT
+done_set=" "
+remaining=("${selected[@]}")
+failed=0
+printed=()
+
+while [ "${#remaining[@]}" -gt 0 ]; do
+  wave=()
+  next_remaining=()
+  for spec in "${remaining[@]}"; do
+    IFS=: read -r folder name deps <<< "$spec"
+    ready=1
+    for dep in ${deps//,/ }; do
+      if { [ $# -eq 0 ] || [[ $needed == *" $dep "* ]]; } && [[ $done_set != *" $dep "* ]]; then
+        ready=0
+        break
+      fi
+    done
+    if [ "$ready" -eq 1 ]; then
+      wave+=("$spec")
+    else
+      next_remaining+=("$spec")
+    fi
+  done
+  if [ "${#wave[@]}" -eq 0 ]; then
+    printf 'test.sh: dependency cycle or unresolved crate in %s\n' "${remaining[*]}" >&2
+    exit 2
   fi
+  i=0
+  while [ "$i" -lt "${#wave[@]}" ]; do
+    pids=()
+    batch_names=()
+    batch_logs=()
+    count=0
+    while [ "$i" -lt "${#wave[@]}" ] && [ "$count" -lt "$jobs" ]; do
+      spec=${wave[$i]}
+      IFS=: read -r folder name deps <<< "$spec"
+      do_build=0
+      do_test=0
+      [[ $stale_list == *" $name "* ]] && do_build=1
+      if [ -z "${STACK_BUILD_ONLY:-}" ] && { [ $# -eq 0 ] || [[ $want == *" $folder "* ]]; }; then
+        do_test=1
+      fi
+      log="$logdir/$name.log"
+      : > "$log"
+      run_one_crate "$folder" "$name" "$deps" "$do_build" "$do_test" "$log" &
+      pids+=($!)
+      batch_names+=("$name")
+      batch_logs+=("$log")
+      i=$((i + 1))
+      count=$((count + 1))
+    done
+    for k in "${!pids[@]}"; do
+      rc=0
+      wait "${pids[$k]}" || rc=$?
+      name=${batch_names[$k]}
+      log=${batch_logs[$k]}
+      cat "$log"
+      printed+=("$name")
+      if [ "$rc" -ne 0 ]; then
+        failed=1
+      else
+        done_set+="$name "
+      fi
+    done
+  done
+  if [ "$failed" -ne 0 ]; then
+    exit 1
+  fi
+  remaining=(${next_remaining[@]+"${next_remaining[@]}"})
 done

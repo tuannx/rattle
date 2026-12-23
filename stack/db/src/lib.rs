@@ -19,7 +19,8 @@
 //!
 //! The properties it keeps, tested in `tests.rs`, `aggregate_tests.rs`,
 //! `analysis_tests.rs`, `compat_tests.rs`, `having_tests.rs`, `expr_tests.rs`,
-//! `join/tests.rs`, `review_tests.rs` and `sqlite_suite_tests.rs`:
+//! `join/tests.rs`, `review_tests.rs`, `sqlite_suite_tests.rs` and
+//! `aggressive_tests.rs`:
 //! - SQL is CREATE TABLE (INTEGER and TEXT columns, PRIMARY KEY, NOT
 //!   NULL), DROP TABLE, INSERT, SELECT (WHERE, GROUP BY, HAVING, ORDER
 //!   BY, LIMIT, OFFSET, `count(*)`, `count(expr)` and the aggregates
@@ -66,6 +67,8 @@ pub mod join;
 pub mod parse;
 pub mod store;
 pub mod value;
+#[cfg(test)]
+mod aggressive_tests;
 #[cfg(test)]
 mod aggregate_tests;
 #[cfg(test)]
