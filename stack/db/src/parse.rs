@@ -679,8 +679,8 @@ fn expr_depth(expr: &Expr) -> usize {
 /// functions only when `(` follows.
 const NOT_INNER: [&str; 6] = ["cross", "full", "left", "natural", "outer", "right"];
 
-const KEYWORDS: [&str; 35] = [
-    "and", "as", "asc", "begin", "by", "commit", "create", "delete", "desc", "drop", "exists", "from", "group", "having",
+const KEYWORDS: [&str; 36] = [
+    "and", "as", "asc", "begin", "by", "commit", "create", "delete", "desc", "distinct", "drop", "exists", "from", "group", "having",
     "if", "inner", "insert", "into", "is", "join", "key", "limit", "not", "null", "offset", "on", "or", "order", "primary", "rollback",
     "select", "set", "table", "update", "values",
 ];
