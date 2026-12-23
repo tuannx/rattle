@@ -1,0 +1,128 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Machine-checked core of `stack/db`'s value typing, rank order, and
+//! Kleene 3-valued logic. Every function carries a `#[total]` proof that its
+//! compiled code matches `specs/Lib.antt` with zero axioms and zero `unproved`.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+/// A column's strict type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Type {
+    Integer,
+    Text,
+}
+
+/// Three-valued SQL truth (`Unknown` = NULL).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Truth {
+    Unknown,
+    True,
+    False,
+}
+
+/// Kind tag of a cell (`Null`, `Int`, `Text`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ValKind {
+    Null,
+    Int,
+    Text,
+}
+
+/// Whether a cell of kind `kind` may go into a column of type `ty` (strict: no coercion).
+#[total]
+pub fn fits(kind: ValKind, ty: Type) -> bool
+    ensures { result ≡ specs.fits kind ty }
+{
+    match (kind, ty) {
+        (ValKind::Null, _) => true,
+        (ValKind::Int, Type::Integer) => true,
+        (ValKind::Text, Type::Text) => true,
+        _ => false,
+    }
+}
+
+/// The kind rank used by `ORDER BY`: NULL first (0), then numbers (1), then text (2).
+#[total]
+pub fn rank(kind: ValKind) -> u8
+    ensures { result ≡ specs.rank kind }
+{
+    match kind {
+        ValKind::Null => 0,
+        ValKind::Int => 1,
+        ValKind::Text => 2,
+    }
+}
+
+/// Maps a 3-valued truth to `Option<i64>`: `None` for unknown, `Some(1)` for true, `Some(0)` for false.
+#[total]
+pub fn of_truth(t: Truth) -> Option<u8>
+    ensures { result ≡ specs.of_truth t }
+{
+    match t {
+        Truth::Unknown => None,
+        Truth::True => Some(1),
+        Truth::False => Some(0),
+    }
+}
+
+/// Interprets an integer cell (`None` = NULL, `Some(0)` = false, `Some(_)` = true).
+#[total]
+pub fn truth_int(cell: Option<u64>) -> Truth
+    ensures { result ≡ specs.truth_int cell }
+{
+    match cell {
+        None => Truth::Unknown,
+        Some(0) => Truth::False,
+        Some(_) => Truth::True,
+    }
+}
+
+/// Kleene 3-valued NOT.
+#[total]
+pub fn not_truth(t: Truth) -> Truth
+    ensures { result ≡ specs.not_truth t }
+{
+    match t {
+        Truth::Unknown => Truth::Unknown,
+        Truth::True => Truth::False,
+        Truth::False => Truth::True,
+    }
+}
+
+/// Kleene 3-valued AND (`False` absorbs `Unknown`).
+#[total]
+pub fn and_truth(a: Truth, b: Truth) -> Truth
+    ensures { result ≡ specs.and_truth a b }
+{
+    match (a, b) {
+        (Truth::False, _) | (_, Truth::False) => Truth::False,
+        (Truth::True, Truth::True) => Truth::True,
+        _ => Truth::Unknown,
+    }
+}
+
+/// Kleene 3-valued OR (`True` absorbs `Unknown`).
+#[total]
+pub fn or_truth(a: Truth, b: Truth) -> Truth
+    ensures { result ≡ specs.or_truth a b }
+{
+    match (a, b) {
+        (Truth::True, _) | (_, Truth::True) => Truth::True,
+        (Truth::False, Truth::False) => Truth::False,
+        _ => Truth::Unknown,
+    }
+}
+
+/// Whether `WHERE` / `HAVING` keeps a row: strictly `Truth::True`.
+#[total]
+pub fn keeps(t: Truth) -> bool
+    ensures { result ≡ specs.keeps t }
+{
+    match t {
+        Truth::True => true,
+        _ => false,
+    }
+}

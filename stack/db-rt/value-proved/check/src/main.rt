@@ -1,0 +1,53 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! End-to-end verified binary calling `db_value` functions and proving exit code 0.
+
+#![total]
+#![targets("x86_64-linux")]
+
+use db_value::{
+    and_truth, fits, keeps, not_truth, of_truth, or_truth, rank, truth_int, Truth, Type, ValKind,
+};
+
+fn main() -> u8
+    ensures { result ≡ 0 }
+{
+    if !fits(ValKind::Null, Type::Integer) {
+        return 1;
+    }
+    if fits(ValKind::Text, Type::Integer) {
+        return 2;
+    }
+    if rank(ValKind::Null) >= rank(ValKind::Int) {
+        return 3;
+    }
+    if rank(ValKind::Int) >= rank(ValKind::Text) {
+        return 4;
+    }
+    if of_truth(Truth::Unknown) != None {
+        return 5;
+    }
+    if of_truth(Truth::True) != Some(1) {
+        return 6;
+    }
+    if of_truth(Truth::False) != Some(0) {
+        return 7;
+    }
+    if not_truth(not_truth(Truth::True)) != Truth::True {
+        return 8;
+    }
+    if and_truth(Truth::False, Truth::Unknown) != Truth::False {
+        return 9;
+    }
+    if or_truth(Truth::True, Truth::Unknown) != Truth::True {
+        return 10;
+    }
+    if keeps(Truth::Unknown) || keeps(Truth::False) || !keeps(Truth::True) {
+        return 11;
+    }
+    if truth_int(None) != Truth::Unknown || truth_int(Some(0)) != Truth::False || truth_int(Some(7)) != Truth::True {
+        return 12;
+    }
+    0
+}

@@ -1,0 +1,57 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Mathematical specification for `stack/db-rt/value-proved/src/lib.rt`.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.db_value.types use False, Int, Integer, Null, Text, True, Truth, «Type», Unknown, ValKind
+from RattleGenerated.Prelude use Bool, None, Option, Some, false, true
+from std.Path use refl, ◌≡◌
+
+abbrev pub fits : ValKind → «Type» → Bool
+fits Null _ = true
+fits Int Integer = true
+fits Text Text = true
+fits Int Text = false
+fits Text Integer = false
+
+abbrev pub rank : ValKind → ℕ
+rank Null = 0
+rank Int = 1
+rank Text = 2
+
+abbrev pub of_truth : Truth → Option ℕ
+of_truth Unknown = None
+of_truth True = Some 1
+of_truth False = Some 0
+
+abbrev pub truth_int : Option ℕ → Truth
+truth_int None = Unknown
+truth_int (Some zero) = False
+truth_int (Some (suc _)) = True
+
+abbrev pub not_truth : Truth → Truth
+not_truth Unknown = Unknown
+not_truth True = False
+not_truth False = True
+
+abbrev pub and_truth : Truth → Truth → Truth
+and_truth False _ = False
+and_truth _ False = False
+and_truth True True = True
+and_truth True Unknown = Unknown
+and_truth Unknown True = Unknown
+and_truth Unknown Unknown = Unknown
+
+abbrev pub or_truth : Truth → Truth → Truth
+or_truth True _ = True
+or_truth _ True = True
+or_truth False False = False
+or_truth False Unknown = Unknown
+or_truth Unknown False = Unknown
+or_truth Unknown Unknown = Unknown
+
+abbrev pub keeps : Truth → Bool
+keeps True = true
+keeps False = false
+keeps Unknown = false

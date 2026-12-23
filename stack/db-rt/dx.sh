@@ -6,6 +6,9 @@
 #
 #   ./stack/db-rt/dx.sh proof        # AnTT warm-cache check (~0.03 s)
 #   ./stack/db-rt/dx.sh proof-clean  # AnTT full --no-cache check (~0.63 s)
+#   ./stack/db-rt/dx.sh prove-2b     # Stage 2b rattle contracts+theorem+typing (~10.5 s)
+#   ./stack/db-rt/dx.sh verdict      # Full Stage 2b rattle verdict -> verified ELF
+#   ./stack/db-rt/dx.sh ablation     # Verify broken and_truth is rejected
 #   ./stack/db-rt/dx.sh build        # Rattle dev build in Docker (~3 s)
 #   ./stack/db-rt/dx.sh build-o3     # Rattle -O3 build in Docker (~5 s)
 #   ./stack/db-rt/dx.sh test         # All 92 tests via real Rattle harness (~20 s)
@@ -26,6 +29,15 @@ case "$cmd" in
     ;;
   proof-clean)
     exec "$ANTT" check --no-cache "$HERE/proof-models/src"
+    ;;
+  prove-2b)
+    exec "$HERE/value-proved/prove.sh" check
+    ;;
+  verdict)
+    exec "$HERE/value-proved/prove.sh" verdict
+    ;;
+  ablation)
+    exec "$HERE/value-proved/prove.sh" ablation
     ;;
   build)
     exec docker run --rm --platform linux/amd64 \
@@ -68,7 +80,7 @@ case "$cmd" in
       ' -- "$scale"
     ;;
   *)
-    echo "usage: $0 {proof|proof-clean|build|build-o3|test|bench [100k|1m|all]}" >&2
+    echo "usage: $0 {proof|proof-clean|prove-2b|verdict|ablation|build|build-o3|test|bench [100k|1m|all]}" >&2
     exit 2
     ;;
 esac
