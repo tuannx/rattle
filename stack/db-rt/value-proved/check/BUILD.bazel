@@ -4,8 +4,6 @@ rattle_binary(
     name = "db_value_check",
     srcs = ["src/main.rt"],
     root = "src/main.rt",
-    deps = [
-        "//stack/db-rt/value-proved:db_value",
-        "@rattle//library/core",
-    ],
+    uses_core = False,
+    deps = ["//stack/db-rt/value-proved:db_value"],
 )

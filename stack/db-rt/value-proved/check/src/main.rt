@@ -1,53 +1,72 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! End-to-end verified binary calling `db_value` functions and proving exit code 0.
+//! End-to-end zero-`core` verified binary calling all 12 `db_value` kernel
+//! functions and proving exit status `0` with 0 deps, 0 axioms, 0 `unproved`.
 
 #![total]
 #![targets("x86_64-linux")]
 
 use db_value::{
-    and_truth, fits, keeps, not_truth, of_truth, or_truth, rank, truth_int, Truth, Type, ValKind,
+    and_truth, count_step, eq_maybe_u64, eq_maybe_u8, eq_truth, fits, fits_rows, keeps, not_truth,
+    of_truth, or_truth, rank, schema_ok, sum_step, truth_int, MaybeU64, MaybeU8, Truth, Type,
+    ValKind,
 };
 
 fn main() -> u8
     ensures { result ≡ 0 }
 {
-    if !fits(ValKind::Null, Type::Integer) {
+    if !fits(ValKind::Null, Type::Integer) || fits(ValKind::Text, Type::Integer) {
         return 1;
     }
-    if fits(ValKind::Text, Type::Integer) {
+    if rank(ValKind::Null) >= rank(ValKind::Int) || rank(ValKind::Int) >= rank(ValKind::Text) {
         return 2;
     }
-    if rank(ValKind::Null) >= rank(ValKind::Int) {
+    if !eq_maybe_u8(of_truth(Truth::Unknown), MaybeU8::None8) {
         return 3;
     }
-    if rank(ValKind::Int) >= rank(ValKind::Text) {
+    if !eq_maybe_u8(of_truth(Truth::True), MaybeU8::Some8(1)) {
         return 4;
     }
-    if of_truth(Truth::Unknown) != None {
+    if !eq_maybe_u8(of_truth(Truth::False), MaybeU8::Some8(0)) {
         return 5;
     }
-    if of_truth(Truth::True) != Some(1) {
+    if !eq_truth(truth_int(MaybeU64::None64), Truth::Unknown)
+        || !eq_truth(truth_int(MaybeU64::Some64(0)), Truth::False)
+        || !eq_truth(truth_int(MaybeU64::Some64(7)), Truth::True)
+    {
         return 6;
     }
-    if of_truth(Truth::False) != Some(0) {
+    if !eq_truth(not_truth(not_truth(Truth::True)), Truth::True) {
         return 7;
     }
-    if not_truth(not_truth(Truth::True)) != Truth::True {
+    if !eq_truth(and_truth(Truth::False, Truth::Unknown), Truth::False) {
         return 8;
     }
-    if and_truth(Truth::False, Truth::Unknown) != Truth::False {
+    if !eq_truth(or_truth(Truth::True, Truth::Unknown), Truth::True) {
         return 9;
     }
-    if or_truth(Truth::True, Truth::Unknown) != Truth::True {
+    if keeps(Truth::Unknown) || keeps(Truth::False) || !keeps(Truth::True) {
         return 10;
     }
-    if keeps(Truth::Unknown) || keeps(Truth::False) || !keeps(Truth::True) {
+    if !eq_maybe_u64(count_step(41, true), MaybeU64::Some64(41))
+        || !eq_maybe_u64(count_step(41, false), MaybeU64::Some64(42))
+        || !eq_maybe_u64(count_step(18446744073709551615, false), MaybeU64::None64)
+    {
         return 11;
     }
-    if truth_int(None) != Truth::Unknown || truth_int(Some(0)) != Truth::False || truth_int(Some(7)) != Truth::True {
+    if !eq_maybe_u64(sum_step(MaybeU64::None64, MaybeU64::Some64(10)), MaybeU64::Some64(10))
+        || !eq_maybe_u64(sum_step(MaybeU64::Some64(10), MaybeU64::None64), MaybeU64::Some64(10))
+        || !eq_maybe_u64(sum_step(MaybeU64::Some64(10), MaybeU64::Some64(32)), MaybeU64::Some64(42))
+        || !eq_maybe_u64(sum_step(MaybeU64::Some64(18446744073709551615), MaybeU64::Some64(1)), MaybeU64::None64)
+    {
         return 12;
+    }
+    if schema_ok(true, false) || !schema_ok(true, true) || !schema_ok(false, false) {
+        return 13;
+    }
+    if !fits_rows(100, 27, 2700) || fits_rows(101, 27, 2700) || !fits_rows(999, 0, 0) {
+        return 14;
     }
     0
 }

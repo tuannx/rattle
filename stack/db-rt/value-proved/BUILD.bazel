@@ -4,5 +4,5 @@ rattle_library(
     name = "db_value",
     srcs = ["src/lib.rt"],
     root = "src/lib.rt",
-    deps = ["@rattle//library/core"],
+    uses_core = False,
 )

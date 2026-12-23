@@ -4,14 +4,18 @@
 #
 # dx.sh: fast, lightweight developer loop for `stack/db-rt`.
 #
-#   ./stack/db-rt/dx.sh proof        # AnTT warm-cache check (~0.03 s)
-#   ./stack/db-rt/dx.sh proof-clean  # AnTT full --no-cache check (~0.63 s)
-#   ./stack/db-rt/dx.sh prove-2b     # Stage 2b rattle contracts+theorem+typing (~10.5 s)
-#   ./stack/db-rt/dx.sh verdict      # Full Stage 2b rattle verdict -> verified ELF
-#   ./stack/db-rt/dx.sh ablation     # Verify broken and_truth is rejected
-#   ./stack/db-rt/dx.sh build        # Rattle dev build in Docker (~3 s)
-#   ./stack/db-rt/dx.sh build-o3     # Rattle -O3 build in Docker (~5 s)
-#   ./stack/db-rt/dx.sh test         # All 92 tests via real Rattle harness (~20 s)
+#   ./stack/db-rt/dx.sh proof            # AnTT warm-cache check (~0.03 s)
+#   ./stack/db-rt/dx.sh proof-clean      # AnTT full --no-cache check (~0.63 s)
+#   ./stack/db-rt/dx.sh try <fn>         # Zero-core --trial --only <fn> --no-callees (warm sidecar)
+#   ./stack/db-rt/dx.sh prove-2b         # Zero-core Stage 2b contracts+theorem+typing (warm sidecar)
+#   ./stack/db-rt/dx.sh verdict          # Zero-core full rattle verdict -> verified ELF (warm sidecar)
+#   ./stack/db-rt/dx.sh verdict-fresh    # Same with empty /tmp/db_value_zc caches
+#   ./stack/db-rt/dx.sh ablation         # Confirm broken and_truth is rejected
+#   ./stack/db-rt/dx.sh stop             # Stop & remove warm container `rattle-dx`
+#   ./stack/db-rt/dx.sh build            # Rattle dev build in Docker (~3 s)
+#   ./stack/db-rt/dx.sh build-o3         # Rattle -O3 build in Docker (~5 s)
+#   ./stack/db-rt/dx.sh inc              # Interactive `rattle build --incremental` session
+#   ./stack/db-rt/dx.sh test             # All 92 tests via real Rattle harness (~20 s)
 #   ./stack/db-rt/dx.sh bench [100k|1m|all]  # -O3 SplitMix64 benchmark in Docker
 set -euo pipefail
 
@@ -30,14 +34,23 @@ case "$cmd" in
   proof-clean)
     exec "$ANTT" check --no-cache "$HERE/proof-models/src"
     ;;
+  try)
+    exec "$HERE/value-proved/prove.sh" try "${1:-}"
+    ;;
   prove-2b)
     exec "$HERE/value-proved/prove.sh" check
     ;;
   verdict)
     exec "$HERE/value-proved/prove.sh" verdict
     ;;
+  verdict-fresh)
+    exec "$HERE/value-proved/prove.sh" fresh
+    ;;
   ablation)
     exec "$HERE/value-proved/prove.sh" ablation
+    ;;
+  stop)
+    exec "$HERE/value-proved/prove.sh" stop
     ;;
   build)
     exec docker run --rm --platform linux/amd64 \
@@ -50,6 +63,26 @@ case "$cmd" in
       -v "$HERE:/src/db-rt:ro" \
       -e DB_RT_OPT="-O3" \
       "$IMAGE" bash /src/db-rt/build.sh
+    ;;
+  inc)
+    # Feed a newline on stdin to trigger an incremental rebuild (prints `ok` or `failed`).
+    exec docker run --rm -i --platform linux/amd64 \
+      -v "$HERE:/src/db-rt:ro" \
+      "$IMAGE" sh -c '
+        LIB=/opt/rattle/rattle/library
+        LIBS=core,os,access,global,alloc,heap,std
+        exec rattle build --unproved --incremental --crate-name db_rt_cli --output /tmp/db_rt \
+          --library-crates "$LIBS" \
+          core="$LIB/core/src/lib.rt" \
+          os="$LIB/os/src/lib.rt,core" \
+          access="$LIB/access/src/lib.rt,core,os" \
+          global="$LIB/global/src/lib.rt,core" \
+          alloc="$LIB/alloc/src/lib.rt,core,global" \
+          heap="$LIB/heap/src/lib.rt,core,access,os" \
+          std="$LIB/std/src/lib.rt,core,access,alloc,global,heap,os" \
+          db_rt=/src/db-rt/src/lib.rt,core,alloc,std \
+          db_rt_cli=/src/db-rt/src/main.rt,core,alloc,std,db_rt
+      '
     ;;
   test)
     exec docker run --rm --platform linux/amd64 \
@@ -80,7 +113,7 @@ case "$cmd" in
       ' -- "$scale"
     ;;
   *)
-    echo "usage: $0 {proof|proof-clean|prove-2b|verdict|ablation|build|build-o3|test|bench [100k|1m|all]}" >&2
+    echo "usage: $0 {proof|proof-clean|try <fn>|prove-2b|verdict|verdict-fresh|ablation|stop|build|build-o3|inc|test|bench [100k|1m|all]}" >&2
     exit 2
     ;;
 esac

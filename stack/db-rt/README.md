@@ -12,13 +12,29 @@ Standalone **pure `.rt`** port of [`stack/db`](../db/README.md), compiled exclus
   - `Logic.antt` (16): Kleene 3-valued logic laws (`not` involutive, `and`/`or` commutative & absorbing, De Morgan, `WHERE` keeps only `TTrue`).
   - `Aggregate.antt` (12): `NULL`-skipping, empty-group `NULL`/`0`, `opt-add` commutativity/associativity, append homomorphisms for `sql-sum` and `sql-count`.
   - `FileBounds.antt` (4): pre-allocation guard (`n ≤ left / suc each → n * suc each ≤ left`) and `primary_key => not_null`.
-- **Stage 2b (verified — machine-checked refinement & verdict):** [`value-proved/`](value-proved/src/lib.rt) links `.rt` function bodies (`#![targets("x86_64-linux")]`, `#![total(derives)]`, `#[total]`) directly to [`value-proved/specs/Lib.antt`](value-proved/specs/Lib.antt) via `ensures { result ≡ specs.* }` across all 8 core value/logic functions (`fits`, `rank`, `of_truth`, `truth_int`, `not_truth`, `and_truth`, `or_truth`, `keeps`).
-  - Full chain passed with **0 axioms, 0 `unproved`, 0 holes** in `db_value` / `db_value_check` (upstream `core.theorem --sliced` uses its standard 4 `--unproved-module` flags from `rattle/library/core/BUILD.bazel`):
-    - `db_value`: `interface` 0.23 s → `contracts` 3.43 s → `theorem` 5.25 s → `typing` 2.09 s (**~11.0 s total**)
-    - `db_value_check` ([`check/src/main.rt`](value-proved/check/src/main.rt), `ensures { result ≡ 0 }`): `interface` 0.12 s → `theorem` 4.23 s → `bodies` 0.41 s → **`rattle verdict` 2.97 s** → **78 KB** verified x86-64 Linux ELF, exited `0` (**~18.7 s total** with cached `rattle-logic-cache`).
-  - Cold one-time Docker volume `rattle-logic-cache` (`RattleCallTable` generated from `/opt/rattle/x86-model` with SHA-256 verification against `model.lock` + 42 logic libraries): `rattle logic` **16.26 s** (157 MB), `core.contracts` **40.10 s**, `core.theorem --sliced` **3m42.58 s**.
-  - Ablation verified: mutating `and_truth` to drop `(Truth::False, _) | (_, Truth::False)` makes `rattle theorem` reject the crate with counterexample `(False, Unknown) -> Unknown ≠ False`.
-  - Scope note: Stage 2b currently proves the value-typing & 3-valued logic kernel (`value-proved/`); the rest of `stack/db-rt/src/*.rt` (parser, executor, joins, file codec) remains Stage 1 (`--unproved`) + Stage 2a model proofs (`proof-models/`).
+- **Stage 2b (verified — zero-`core` machine-checked refinement & verdict):** [`value-proved/`](value-proved/src/lib.rt) has **`uses_core = False`** (0 `core`, 0 `std`, 0 `alloc`, 0 `#[derive]`, 0 axioms, 0 `unproved`, 0 holes from root to binary) and proves **15 functions** covering all four Stage 2a domains:
+  - `ValueModel`: `fits`, `rank`, `of_truth`, `truth_int`
+  - `Logic`: `not_truth`, `and_truth`, `or_truth`, `keeps`
+  - `Aggregate`: `count_step`, `sum_step` (overflow-checked, `NULL`-skipping)
+  - `FileBounds`: `schema_ok` (`pk => not_null`), `fits_rows` (**biconditional** `(result ≡ true) ↔ (n * each ≤ left)`)
+  - Local equality helpers: `eq_truth`, `eq_maybe_u8`, `eq_maybe_u64`
+  - Cold one-time cache (`rattle-logic-cache`): `rattle logic` (42 libraries incl. SHA-256-verified `RattleCallTable` from `/opt/rattle/x86-model`) **16.26 s** (**157 MB** — **no `core` cache needed**, saving 1.35 GB and 4m23s of `core.contracts` + `core.theorem`).
+  - Measured before (8 fns, with `core`) vs after (15 fns, zero-`core`, warm `rattle-dx` sidecar):
+
+| Metric | With `core` (8 fns) | Zero-`core` (15 fns) |
+|---|---:|---:|
+| Required dep cache | `1.50 GB` (`logic` + `core`) | **`157 MB`** (`logic` only, **9.5× smaller**) |
+| Cold dep build | `16 s + 4m23s` | **`16 s`** (no `core` needed) |
+| Upstream `--unproved-module` | `4` (in `core`) | **`0`** (from root to binary) |
+| `db_value.contracts` | `852 KB` | **`590 KB`** |
+| `db_value.theorem` | `2.1 MB` | **`732 KB`** (**2.87× smaller**) |
+| `db_value.typing` | `2.3 MB` | **`744 KB`** (**3.09× smaller**) |
+| `db_value` check (`interface`+`contracts`+`theorem`+`typing`) | `11.00 s` | **`10.39 s`** (`0.18 + 2.81 + 5.66 + 1.75 s`) |
+| `db_value_check` + `rattle verdict` → ELF | `7.7 s` (`78 KB`) | **`7.22 s`** (**`78 KB`**, exit `0`) |
+| Total end-to-end | `18.7 s` | **`17.61 s`** |
+
+  - Ablation verified: mutating `and_truth` (`(False, Unknown) -> Unknown`) makes zero-`core` `rattle theorem` reject the crate with counterexample `(False, Unknown) -> Unknown ≠ False`.
+  - Scope note: Stage 2b currently proves the 15-function zero-`core` kernel (`value-proved/`); the remaining `stack/db-rt/src/*.rt` modules (parser, executor, joins, file codec) remain Stage 1 (`--unproved`) + Stage 2a model proofs (`proof-models/`).
 
 ## Verify AnTT proofs
 
@@ -31,13 +47,17 @@ Note: `proof-models/` checks abstract invariants matching `stack/db` / `stack/db
 ## Fast DX (`dx.sh`)
 
 ```sh
-./stack/db-rt/dx.sh proof         # AnTT warm-cache check (~0.03 s)
-./stack/db-rt/dx.sh proof-clean   # AnTT full --no-cache check (~0.63 s)
-./stack/db-rt/dx.sh prove-2b      # Stage 2b rattle contracts+theorem+typing (~11.0 s)
-./stack/db-rt/dx.sh verdict       # Full Stage 2b rattle verdict -> 78 KB verified ELF (~18.7 s)
-./stack/db-rt/dx.sh ablation      # Confirm broken and_truth is rejected by rattle theorem
-./stack/db-rt/dx.sh build         # Rattle dev build in Docker (~3 s)
-./stack/db-rt/dx.sh build-o3      # Rattle -O3 build in Docker (~5 s)
+./stack/db-rt/dx.sh proof          # AnTT warm-cache check (0.03–0.13 s)
+./stack/db-rt/dx.sh proof-clean    # AnTT full --no-cache check (~0.63 s)
+./stack/db-rt/dx.sh try and_truth  # Zero-core --trial --only <fn> --no-callees (~3.84 s)
+./stack/db-rt/dx.sh prove-2b       # Zero-core Stage 2b check (15 fns, ~10.39 s, warm sidecar)
+./stack/db-rt/dx.sh verdict        # Zero-core full rattle verdict -> 78 KB ELF (~17.61 s)
+./stack/db-rt/dx.sh verdict-fresh  # Same with empty /tmp/db_value_zc caches
+./stack/db-rt/dx.sh ablation       # Confirm broken and_truth is rejected by rattle theorem
+./stack/db-rt/dx.sh stop           # Stop & remove warm container `rattle-dx`
+./stack/db-rt/dx.sh build          # Rattle dev build in Docker (~3 s)
+./stack/db-rt/dx.sh build-o3       # Rattle -O3 build in Docker (~5 s)
+./stack/db-rt/dx.sh inc            # `rattle build --incremental` (3.83 s cold -> 0.00 s no-op)
 ./stack/db-rt/dx.sh test          # All 92 tests via real Rattle harness (~20 s)
 ./stack/db-rt/dx.sh bench all     # SplitMix64 100K/1M -O3 benchmark in Docker
 ```

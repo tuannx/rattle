@@ -2,32 +2,46 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# prove.sh: Stage 2b machine-checked refinement proof for `db_value` inside Docker.
+# prove.sh: Zero-`core` Stage 2b proof & verdict runner using a persistent warm
+# Docker container (`rattle-dx`) and step `.cache` directories.
 #
-# Uses persistent Docker volume `rattle-logic-cache` to store:
-#   - /cache/RattleCallTable (generated once from /opt/rattle/x86-model, SHA-256 verified)
-#   - /cache/logic.hashes + /cache/logic.checked (42 logic libraries, ~16 s cold, 157 MB)
-#   - /cache/core/{core.rti,core.rtc,core.bodies,core.rtg,core.contracts,core.theorem}
+# Zero `core`, zero `std`, zero `alloc`, zero axioms, zero `unproved`, zero holes
+# from root `db_value` all the way through `db_value_check` -> `rattle verdict`.
 #
 # Modes:
-#   ./stack/db-rt/value-proved/prove.sh             # interface + contracts + theorem + typing (~10.5 s)
-#   ./stack/db-rt/value-proved/prove.sh verdict     # also link & verify native ELF via `rattle verdict`
-#   ./stack/db-rt/value-proved/prove.sh ablation    # prove broken and_truth is rejected with counterexample
+#   ./stack/db-rt/value-proved/prove.sh check       # interface + contracts + theorem + typing
+#   ./stack/db-rt/value-proved/prove.sh verdict     # full chain -> verified x86-64 ELF, run & assert 0
+#   ./stack/db-rt/value-proved/prove.sh try <fn>    # fast --trial --only <fn> --no-callees
+#   ./stack/db-rt/value-proved/prove.sh ablation    # verify broken and_truth is rejected
+#   ./stack/db-rt/value-proved/prove.sh fresh       # clear /tmp/db_value_zc caches and run verdict
+#   ./stack/db-rt/value-proved/prove.sh stop        # stop & remove warm container `rattle-dx`
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 IMAGE=${RATTLE_IMAGE:-dmitriiz/rattle:latest}
 VOLUME=${RATTLE_CACHE_VOLUME:-rattle-logic-cache}
+CONTAINER=${RATTLE_DX_CONTAINER:-rattle-dx}
 MODE=${1:-check}
+ARG=${2:-}
 
-exec docker run --rm -i --platform linux/amd64 \
-  -v "$VOLUME:/cache" \
-  -v "$HERE:/work:ro" \
-  -e MODE="$MODE" \
-  "$IMAGE" bash -s <<'EOF'
+if [ "$MODE" = "stop" ]; then
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  echo "Stopped warm container $CONTAINER"
+  exit 0
+fi
+
+# Start persistent warm container lazily so subsequent calls use `docker exec`.
+if ! docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null | grep -qx true; then
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  docker run -d --name "$CONTAINER" --platform linux/amd64 \
+    -v "$VOLUME:/cache" \
+    -v "$HERE:/work:ro" \
+    "$IMAGE" sleep infinity >/dev/null
+fi
+
+exec docker exec -i -e MODE="$MODE" -e ARG="$ARG" "$CONTAINER" bash -s <<'EOF'
 set -euo pipefail
 R=/opt/rattle
-CORE_DIR="$R/rattle/library/core"
 
 init_call_table() {
   perl -e '
@@ -188,90 +202,80 @@ if [ ! -d /cache/logic.checked ]; then
   time rattle logic --crate-name linux_logic --output /cache/logic.checked --threads 8 --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}"
 fi
 
-mkdir -p /cache/core
-if [ ! -f /cache/core/core.rti ] || [ ! -f /cache/core/core.rtc ]; then
-  echo "=== [cold] building core interface ==="
-  time rattle interface --crate-name core --library-crates core --output /cache/core/core.rti --codegen-output /cache/core/core.rtc --untracked "$CORE_DIR/src/lib.rt"
+OUT=/tmp/db_value_zc
+if [ "$MODE" = "fresh" ]; then
+  rm -rf "$OUT"
+  MODE=verdict
 fi
-if [ ! -f /cache/core/core.bodies ] || [ ! -f /cache/core/core.rtg ]; then
-  echo "=== [cold] building core bodies ==="
-  time rattle bodies --crate-name core --library-crates core --output /cache/core/core.bodies --export-output /cache/core/core.rtg --untracked "$CORE_DIR/src/lib.rt"
-fi
-if [ ! -f /cache/core/core.contracts ]; then
-  echo "=== [cold] checking core contracts ==="
-  ANTT_ARGS=()
-  for f in $(cd "$CORE_DIR/specs" && find . -name "*.antt" | sed "s|^\./||" | LC_ALL=C sort); do
-    ANTT_ARGS+=(--antt "$f=$CORE_DIR/specs/$f")
-  done
-  [ -f "$CORE_DIR/proofs/Impls.antt" ] && ANTT_ARGS+=(--antt "../proofs/Impls.antt=$CORE_DIR/proofs/Impls.antt")
-  if [ -d "$CORE_DIR/proofs/Impls" ]; then
-    for f in $(cd "$CORE_DIR/proofs/Impls" && find . -name "*.antt" | sed "s|^\./||" | LC_ALL=C sort); do
-      ANTT_ARGS+=(--antt "../proofs/Impls/$f=$CORE_DIR/proofs/Impls/$f")
-    done
-  fi
-  time rattle contracts --crate-name core --library-crates core --output /cache/core/core.contracts --threads 8 --checked-logic /cache/logic.checked --max-type-depth 2 --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" "${ANTT_ARGS[@]}" --untracked "$CORE_DIR/src/lib.rt"
-fi
-
+mkdir -p "$OUT"
 SRC=/work/src/lib.rt
-OUT=/tmp/db_value
-rm -rf "$OUT" && mkdir -p "$OUT"
 
 if [ "$MODE" = "ablation" ]; then
-  mkdir -p "$OUT/src"
-  cp /work/src/lib.rt "$OUT/src/lib.rt"
-  sed -i "s/(Truth::False, _) | (_, Truth::False) => Truth::False,/(Truth::False, Truth::False) => Truth::False,/" "$OUT/src/lib.rt"
-  SRC="$OUT/src/lib.rt"
-fi
-
-echo "=== 1. db_value interface ==="
-time rattle interface --crate-name db_value --interface /cache/core/core.rti --codegen-interface /cache/core/core.rtc --output "$OUT/db_value.rti" --codegen-output "$OUT/db_value.rtc" --untracked "$SRC"
-
-echo "=== 2. db_value contracts ==="
-time rattle contracts --crate-name db_value --library-crates core --interface /cache/core/core.rti --codegen-interface /cache/core/core.rtc --contracts /cache/core/core.contracts --output "$OUT/db_value.contracts" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/specs/Lib.antt" --untracked "$SRC"
-
-if [ "$MODE" = "ablation" ]; then
-  echo "=== 3. db_value theorem (MUST FAIL) ==="
-  if rattle theorem --crate-name db_value --interface /cache/core/core.rti --codegen-interface /cache/core/core.rtc --contracts /cache/core/core.contracts --contracts "$OUT/db_value.contracts" --output "$OUT/db_value.theorem" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/proofs/Lib.antt" --untracked "$SRC"; then
+  ABL=/tmp/db_value_ablation
+  rm -rf "$ABL" && mkdir -p "$ABL/src"
+  cp /work/src/lib.rt "$ABL/src/lib.rt"
+  perl -0777 -i -pe 's/(Truth::False => match b \{\s+Truth::Unknown => )Truth::False/$1Truth::Unknown/' "$ABL/src/lib.rt"
+  if cmp -s /work/src/lib.rt "$ABL/src/lib.rt"; then
+    echo "ERROR: ablation mutation did not apply!" >&2
+    exit 1
+  fi
+  echo "=== ablation: interface + contracts + theorem (MUST FAIL) ==="
+  rattle interface --crate-name db_value --output "$ABL/db_value.rti" --codegen-output "$ABL/db_value.rtc" --untracked "$ABL/src/lib.rt"
+  rattle contracts --crate-name db_value --output "$ABL/db_value.contracts" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/specs/Lib.antt" --untracked "$ABL/src/lib.rt"
+  if rattle theorem --crate-name db_value --contracts "$ABL/db_value.contracts" --output "$ABL/db_value.theorem" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/proofs/Lib.antt" --untracked "$ABL/src/lib.rt"; then
     echo "ERROR: broken and_truth unexpectedly proved!" >&2
     exit 1
   fi
-  echo "ABLATION CAUGHT: rattle theorem rejected broken and_truth."
+  echo "ABLATION CAUGHT: zero-core rattle theorem rejected broken and_truth."
   exit 0
 fi
+
+# Fast inner-loop single-function check: keeps step .cache warm & skips writing .theorem.
+if [ "$MODE" = "try" ]; then
+  if [ -z "$ARG" ]; then
+    echo "usage: prove.sh try <fn-prefix>" >&2
+    exit 2
+  fi
+  if [ ! -f "$OUT/db_value.contracts" ] || [ /work/src/lib.rt -nt "$OUT/db_value.contracts" ] || [ /work/specs/Lib.antt -nt "$OUT/db_value.contracts" ]; then
+    echo "=== [refresh] db_value contracts ==="
+    time rattle contracts --crate-name db_value --output "$OUT/db_value.contracts" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/specs/Lib.antt" --untracked "$SRC"
+  fi
+  echo "=== trial: --only $ARG --no-callees ==="
+  time rattle theorem --crate-name db_value --contracts "$OUT/db_value.contracts" --output "$OUT/db_value.trial" --trial --only "$ARG" --no-callees --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/proofs/Lib.antt" --untracked "$SRC"
+  echo "TRIAL OK: $ARG"
+  exit 0
+fi
+
+echo "=== 1. db_value interface (zero-core) ==="
+time rattle interface --crate-name db_value --output "$OUT/db_value.rti" --codegen-output "$OUT/db_value.rtc" --untracked "$SRC"
+
+echo "=== 2. db_value contracts (zero-core) ==="
+time rattle contracts --crate-name db_value --output "$OUT/db_value.contracts" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/specs/Lib.antt" --untracked "$SRC"
+
+echo "=== 3. db_value theorem (zero-core) ==="
+time rattle theorem --crate-name db_value --contracts "$OUT/db_value.contracts" --output "$OUT/db_value.theorem" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/proofs/Lib.antt" --untracked "$SRC"
+
+echo "=== 4. db_value typing (zero-core) ==="
+time rattle typing --crate-name db_value --contracts "$OUT/db_value.contracts" --output "$OUT/db_value.typing" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" "$OUT/db_value.theorem"
 
 if [ "$MODE" = "verdict" ]; then
-  if [ ! -f /cache/core/core.theorem ]; then
-    echo "=== [cold] checking core theorem (--sliced) ==="
-    CORE_PROOFS=()
-    for f in $(cd "$CORE_DIR/proofs" && find . -name "*.antt" | sed "s|^\./||" | LC_ALL=C sort); do
-      CORE_PROOFS+=(--antt "$f=$CORE_DIR/proofs/$f")
-    done
-    time rattle theorem --crate-name core --library-crates core --contracts /cache/core/core.contracts --output /cache/core/core.theorem --threads 6 --sliced --max-type-depth 2 --unproved-module any-outline-unproved --unproved-module mem-unproved --unproved-module object-unproved --unproved-module slice-disjoint-unproved --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" "${CORE_PROOFS[@]}" --untracked "$CORE_DIR/src/lib.rt"
-  fi
-  echo "=== 3. db_value theorem ==="
-  time rattle theorem --crate-name db_value --interface /cache/core/core.rti --codegen-interface /cache/core/core.rtc --contracts /cache/core/core.contracts --contracts "$OUT/db_value.contracts" --output "$OUT/db_value.theorem" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/proofs/Lib.antt" --untracked "$SRC"
-  echo "=== 4. db_value typing ==="
-  time rattle typing --crate-name db_value --contracts /cache/core/core.contracts --contracts "$OUT/db_value.contracts" --output "$OUT/db_value.typing" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" "$OUT/db_value.theorem"
-  echo "=== 5. db_value_check theorem (with main) ==="
-  time rattle interface --crate-name db_value_check --interface /cache/core/core.rti --codegen-interface /cache/core/core.rtc --interface "$OUT/db_value.rti" --codegen-interface "$OUT/db_value.rtc" --output "$OUT/db_value_check.rti" --codegen-output "$OUT/db_value_check.rtc" --untracked /work/check/src/main.rt
-  time rattle theorem --crate-name db_value_check --interface /cache/core/core.rti --codegen-interface /cache/core/core.rtc --interface "$OUT/db_value.rti" --codegen-interface "$OUT/db_value.rtc" --contracts /cache/core/core.contracts --contracts "$OUT/db_value.contracts" --output "$OUT/db_value_check.theorem" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/check/proofs/Lib.antt" --untracked /work/check/src/main.rt
-  echo "=== 6. db_value bodies ==="
-  time rattle bodies --crate-name db_value --interface /cache/core/core.rti --codegen-interface /cache/core/core.rtc --output "$OUT/db_value.bodies" --export-output "$OUT/db_value.rtg" --untracked "$SRC"
-  time rattle bodies --crate-name db_value_check --interface /cache/core/core.rti --codegen-interface /cache/core/core.rtc --interface "$OUT/db_value.rti" --codegen-interface "$OUT/db_value.rtc" --output "$OUT/db_value_check.bodies" --untracked /work/check/src/main.rt
-  echo "=== 7. rattle verdict ==="
-  time rattle verdict --crate-name db_value_check --output "$OUT/db_value_check" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --bodies /cache/core/core.bodies --bodies "$OUT/db_value.bodies" --bodies "$OUT/db_value_check.bodies" /cache/core/core.theorem "$OUT/db_value.typing" "$OUT/db_value_check.theorem"
-  echo "=== 8. run verified native binary ==="
+  echo "=== 5. db_value_check interface + theorem (zero-core) ==="
+  time rattle interface --crate-name db_value_check --interface "$OUT/db_value.rti" --codegen-interface "$OUT/db_value.rtc" --output "$OUT/db_value_check.rti" --codegen-output "$OUT/db_value_check.rtc" --untracked /work/check/src/main.rt
+  time rattle theorem --crate-name db_value_check --interface "$OUT/db_value.rti" --codegen-interface "$OUT/db_value.rtc" --contracts "$OUT/db_value.contracts" --output "$OUT/db_value_check.theorem" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/check/proofs/Lib.antt" --untracked /work/check/src/main.rt
+
+  echo "=== 6. bodies (zero-core) ==="
+  time rattle bodies --crate-name db_value --output "$OUT/db_value.bodies" --export-output "$OUT/db_value.rtg" --untracked "$SRC"
+  time rattle bodies --crate-name db_value_check --interface "$OUT/db_value.rti" --codegen-interface "$OUT/db_value.rtc" --output "$OUT/db_value_check.bodies" --untracked /work/check/src/main.rt
+
+  echo "=== 7. rattle verdict (zero-core) ==="
+  time rattle verdict --crate-name db_value_check --output "$OUT/db_value_check" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --bodies "$OUT/db_value.bodies" --bodies "$OUT/db_value_check.bodies" "$OUT/db_value.typing" "$OUT/db_value_check.theorem"
+
+  echo "=== 8. execute verified zero-core ELF ==="
   "$OUT/db_value_check"
-  echo "VERIFIED EXIT STATUS: 0"
-  ls -lh "$OUT/db_value_check"
+  echo "ZERO-CORE VERIFIED EXIT STATUS: 0"
+  ls -lh "$OUT/db_value_check" "$OUT/db_value.contracts" "$OUT/db_value.theorem" "$OUT/db_value.typing"
   exit 0
 fi
 
-echo "=== 3. db_value theorem ==="
-time rattle theorem --crate-name db_value --interface /cache/core/core.rti --codegen-interface /cache/core/core.rtc --contracts /cache/core/core.contracts --contracts "$OUT/db_value.contracts" --output "$OUT/db_value.theorem" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/proofs/Lib.antt" --untracked "$SRC"
-
-echo "=== 4. db_value typing ==="
-time rattle typing --crate-name db_value --contracts /cache/core/core.contracts --contracts "$OUT/db_value.contracts" --output "$OUT/db_value.typing" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" "$OUT/db_value.theorem"
-
-echo "OK: db_value contracts + theorem + typing passed (0 axioms, 0 unproved, 0 holes)."
+echo "OK: zero-core db_value contracts + theorem + typing passed (0 deps, 0 axioms, 0 unproved, 0 holes)."
 EOF
