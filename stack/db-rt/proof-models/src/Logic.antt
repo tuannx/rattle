@@ -1,0 +1,116 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal model and Kleene 3-valued logic proofs matching `engine.rs`
+-- (`and_truth`, `or_truth`, `not_truth`, and `WHERE`/`HAVING` `keeps`).
+
+from db_rt_proofs.ValueModel use TFalse, TTrue, Truth, Unknown
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌≡◌
+
+abbrev pub not-t : Truth → Truth
+not-t Unknown = Unknown
+not-t TTrue = TFalse
+not-t TFalse = TTrue
+
+abbrev pub and-t : Truth → Truth → Truth
+and-t TFalse _ = TFalse
+and-t _ TFalse = TFalse
+and-t TTrue TTrue = TTrue
+and-t TTrue Unknown = Unknown
+and-t Unknown TTrue = Unknown
+and-t Unknown Unknown = Unknown
+
+abbrev pub or-t : Truth → Truth → Truth
+or-t TTrue _ = TTrue
+or-t _ TTrue = TTrue
+or-t TFalse TFalse = TFalse
+or-t TFalse Unknown = Unknown
+or-t Unknown TFalse = Unknown
+or-t Unknown Unknown = Unknown
+
+-- `WHERE` / `HAVING` keeps a row iff the condition evaluates strictly to `TTrue`.
+abbrev pub keeps-t : Truth → Bool
+keeps-t TTrue = true
+keeps-t TFalse = false
+keeps-t Unknown = false
+
+-- ---- Theorems ------------------------------------------------------------
+
+pub not-involutive : (t : Truth) → not-t (not-t t) ≡ t
+not-involutive Unknown = refl
+not-involutive TTrue = refl
+not-involutive TFalse = refl
+
+pub and-comm : (a b : Truth) → and-t a b ≡ and-t b a
+and-comm Unknown Unknown = refl
+and-comm Unknown TTrue = refl
+and-comm Unknown TFalse = refl
+and-comm TTrue Unknown = refl
+and-comm TTrue TTrue = refl
+and-comm TTrue TFalse = refl
+and-comm TFalse Unknown = refl
+and-comm TFalse TTrue = refl
+and-comm TFalse TFalse = refl
+
+pub or-comm : (a b : Truth) → or-t a b ≡ or-t b a
+or-comm Unknown Unknown = refl
+or-comm Unknown TTrue = refl
+or-comm Unknown TFalse = refl
+or-comm TTrue Unknown = refl
+or-comm TTrue TTrue = refl
+or-comm TTrue TFalse = refl
+or-comm TFalse Unknown = refl
+or-comm TFalse TTrue = refl
+or-comm TFalse TFalse = refl
+
+pub and-false-left : (b : Truth) → and-t TFalse b ≡ TFalse
+and-false-left Unknown = refl
+and-false-left TTrue = refl
+and-false-left TFalse = refl
+
+pub and-false-right : (a : Truth) → and-t a TFalse ≡ TFalse
+and-false-right Unknown = refl
+and-false-right TTrue = refl
+and-false-right TFalse = refl
+
+pub or-true-left : (b : Truth) → or-t TTrue b ≡ TTrue
+or-true-left Unknown = refl
+or-true-left TTrue = refl
+or-true-left TFalse = refl
+
+pub or-true-right : (a : Truth) → or-t a TTrue ≡ TTrue
+or-true-right Unknown = refl
+or-true-right TTrue = refl
+or-true-right TFalse = refl
+
+pub de-morgan-and : (a b : Truth) → not-t (and-t a b) ≡ or-t (not-t a) (not-t b)
+de-morgan-and Unknown Unknown = refl
+de-morgan-and Unknown TTrue = refl
+de-morgan-and Unknown TFalse = refl
+de-morgan-and TTrue Unknown = refl
+de-morgan-and TTrue TTrue = refl
+de-morgan-and TTrue TFalse = refl
+de-morgan-and TFalse Unknown = refl
+de-morgan-and TFalse TTrue = refl
+de-morgan-and TFalse TFalse = refl
+
+pub de-morgan-or : (a b : Truth) → not-t (or-t a b) ≡ and-t (not-t a) (not-t b)
+de-morgan-or Unknown Unknown = refl
+de-morgan-or Unknown TTrue = refl
+de-morgan-or Unknown TFalse = refl
+de-morgan-or TTrue Unknown = refl
+de-morgan-or TTrue TTrue = refl
+de-morgan-or TTrue TFalse = refl
+de-morgan-or TFalse Unknown = refl
+de-morgan-or TFalse TTrue = refl
+de-morgan-or TFalse TFalse = refl
+
+pub where-unknown-dropped : keeps-t Unknown ≡ false
+where-unknown-dropped = refl
+
+pub where-false-dropped : keeps-t TFalse ≡ false
+where-false-dropped = refl
+
+pub where-true-kept : keeps-t TTrue ≡ true
+where-true-kept = refl

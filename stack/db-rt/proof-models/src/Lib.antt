@@ -1,0 +1,14 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Root module for the AnTT formal model of `stack/db` / `stack/db-rt` invariants.
+-- Covers model-level proofs (checked with `antt check --no-cache`):
+--   - `ValueModel`: strict typing, `truth`/`of_truth` round-trip, `rank` ordering
+--   - `Logic`: Kleene 3-valued logic laws matching `engine.rs` (`and_truth`, `or_truth`, `not_truth`)
+--   - `FileBounds`: pre-allocation length guard and `primary_key => not_null` schema invariant
+--   - `Aggregate`: `NULL`-skipping and empty-group `NULL` semantics matching `aggregate.rs`
+
+pub mod ValueModel
+pub mod Logic
+pub mod FileBounds
+pub mod Aggregate

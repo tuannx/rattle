@@ -719,19 +719,19 @@ fn a_stream_over_https_lasts_while_data_keeps_coming_and_each_read_waits_the_tim
         }
         pipe.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n").unwrap();
         for i in 0..6 {
-            thread::sleep(Duration::from_millis(700));
+            thread::sleep(Duration::from_millis(120));
             pipe.write_all(format!("data: {i}\n\n").as_bytes()).unwrap();
         }
     });
-    // The timeout is 1.5 s: the whole stream lasts about 4 s, and no read waits longer than 1.5 s.
-    let options = Options { timeout: Duration::from_millis(1500), ..options_with(roots_of(&[&ca])) };
+    // The timeout is 250 ms: the whole stream lasts ~720 ms, and no read waits longer than 250 ms.
+    let options = Options { timeout: Duration::from_millis(250), ..options_with(roots_of(&[&ca])) };
     let started = Instant::now();
     let mut opened = open(&get(&format!("https://localhost:{port}/events")), &options).unwrap();
     assert_eq!(opened.head.status, 200);
     let mut got = Vec::new();
     opened.body.read_to_end(&mut got).unwrap();
     assert_eq!(String::from_utf8(got).unwrap(), (0..6).map(|i| format!("data: {i}\n\n")).collect::<String>());
-    assert!(started.elapsed() > Duration::from_millis(3500), "{:?}", started.elapsed());
+    assert!(started.elapsed() > Duration::from_millis(600), "{:?}", started.elapsed());
     feeder.join().unwrap();
 }
 
@@ -764,7 +764,7 @@ fn a_wss_echo_works_over_a_raw_pipe_of_s_server() {
             // The first answer takes longer than the timeout of the options: the read that waits for it has no
             // time limit of that timeout.
             if std::mem::take(&mut first) {
-                thread::sleep(Duration::from_millis(2500));
+                thread::sleep(Duration::from_millis(500));
             }
             let sent = match message {
                 Message::Text(text) => socket.send_text(&text),
@@ -775,13 +775,13 @@ fn a_wss_echo_works_over_a_raw_pipe_of_s_server() {
             }
         }
     });
-    // A timeout of two seconds covers connecting, TLS and the upgrade, and no more: the socket after the upgrade
+    // A timeout of 300 ms covers connecting, TLS and the upgrade, and no more: the socket after the upgrade
     // waits for as long as the next message takes, which here is longer.
-    let options = Options { timeout: Duration::from_secs(2), ..options_with(roots_of(&[&ca])) };
+    let options = Options { timeout: Duration::from_millis(300), ..options_with(roots_of(&[&ca])) };
     let mut connected = connect_secure(&format!("wss://localhost:{port}/echo"), &["chat", "echo"], &options).unwrap();
     assert_eq!(connected.protocol.as_deref(), Some("echo"));
     let socket = &mut connected.socket;
-    thread::sleep(Duration::from_secs(3));
+    thread::sleep(Duration::from_millis(500));
     socket.send_text("one").unwrap();
     assert_eq!(socket.recv().unwrap(), Some(Message::Text("one".into())));
     // (from here a missing echo ends the test in half a minute and does not hang it)

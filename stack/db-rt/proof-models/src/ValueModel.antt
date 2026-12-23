@@ -1,0 +1,95 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal model of `stack/db/src/value.rs` (`stack/db-rt/src/value.rt`):
+-- strict typing (`Type`, `Value`, `fits`), `rank` ordering, and `truth`/`of_truth`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌≡◌
+
+-- Column types in `db`.
+pub data ColType : Type 0 where
+  TInt : ColType
+  TText : ColType
+
+-- Abstract value shapes (`Null`, `Int`, `Text`).
+pub data Val : Type 0 where
+  VNull : Val
+  VInt : ℕ → Val
+  VText : ℕ → Val
+
+-- Three-valued SQL truth (`None` = unknown / NULL, `Some true`, `Some false`).
+pub data Truth : Type 0 where
+  Unknown : Truth
+  TTrue : Truth
+  TFalse : Truth
+
+-- Outcome of `Value::truth`: either a truth or a text error.
+pub data TruthRes : Type 0 where
+  TOk : Truth → TruthRes
+  TErr : TruthRes
+
+-- Strict column typing: NULL fits both; no implicit int/text coercion.
+abbrev pub fits : Val → ColType → Bool
+fits VNull _ = true
+fits (VInt _) TInt = true
+fits (VText _) TText = true
+fits (VInt _) TText = false
+fits (VText _) TInt = false
+
+-- `Value::sort_cmp` kind rank: NULL first (0), then numbers (1), then text (2).
+abbrev pub rank : Val → ℕ
+rank VNull = 0
+rank (VInt _) = 1
+rank (VText _) = 2
+
+-- `Value::of_truth`: maps 3-valued truth back to a `Val`.
+abbrev pub of-truth : Truth → Val
+of-truth Unknown = VNull
+of-truth TTrue = VInt 1
+of-truth TFalse = VInt 0
+
+-- `Value::truth`: 0 is false, any positive number is true, NULL is unknown, text is error.
+abbrev pub truth : Val → TruthRes
+truth VNull = TOk Unknown
+truth (VInt zero) = TOk TFalse
+truth (VInt (suc _)) = TOk TTrue
+truth (VText _) = TErr
+
+-- ---- Theorems ------------------------------------------------------------
+
+pub null-fits-int : fits VNull TInt ≡ true
+null-fits-int = refl
+
+pub null-fits-text : fits VNull TText ≡ true
+null-fits-text = refl
+
+pub int-fits-int : (n : ℕ) → fits (VInt n) TInt ≡ true
+int-fits-int _ = refl
+
+pub text-fits-text : (s : ℕ) → fits (VText s) TText ≡ true
+text-fits-text _ = refl
+
+pub strict-no-int-as-text : (n : ℕ) → fits (VInt n) TText ≡ false
+strict-no-int-as-text _ = refl
+
+pub strict-no-text-as-int : (s : ℕ) → fits (VText s) TInt ≡ false
+strict-no-text-as-int _ = refl
+
+pub truth-of-truth : (t : Truth) → truth (of-truth t) ≡ TOk t
+truth-of-truth Unknown = refl
+truth-of-truth TTrue = refl
+truth-of-truth TFalse = refl
+
+pub truth-text-errors : (s : ℕ) → truth (VText s) ≡ TErr
+truth-text-errors _ = refl
+
+pub rank-null-lt-int : (n : ℕ) → rank VNull < rank (VInt n)
+rank-null-lt-int _ = omega
+
+pub rank-int-lt-text : (n s : ℕ) → rank (VInt n) < rank (VText s)
+rank-int-lt-text _ _ = omega
+
+pub rank-null-lt-text : (s : ℕ) → rank VNull < rank (VText s)
+rank-null-lt-text _ = omega

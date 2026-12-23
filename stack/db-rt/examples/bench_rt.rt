@@ -1,0 +1,104 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Pure-`.rt` benchmark driver for `db-rt` matching `rul-sqlite`'s
+//! `SplitMix64(0xA17_5EED_0000_0001)` dataset (100K and 1M rows).
+
+#![dialect(Rust)]
+
+use std::env;
+use std::time::Instant;
+
+use db_rt::engine::{self, Table, Tables};
+use db_rt::file;
+use db_rt::parse::{self, ColumnDef};
+use db_rt::value::{Type, Value};
+
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+
+fn median_ms(mut samples: Vec<f64>) -> f64 {
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    samples[samples.len() / 2]
+}
+
+fn measure(label: &str, warmup: usize, reps: usize, mut f: impl FnMut()) {
+    for _ in 0..warmup {
+        f();
+    }
+    let mut times = Vec::with_capacity(reps);
+    for _ in 0..reps {
+        let t0 = Instant::now();
+        f();
+        times.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    println!("  {label}: {:.2} ms", median_ms(times));
+}
+
+fn run_scale(n: usize, warmup: usize, reps: usize) {
+    let t0 = Instant::now();
+    let mut rng = SplitMix64(0xA17_5EED_0000_0001);
+    let mut rows = Vec::with_capacity(n);
+    let mut q1 = (0i64, 0i128);
+    let mut q2 = (0i64, 0i128);
+    for i in 0..n {
+        let c = (rng.next_u64() % 16) as i64;
+        let a = (1 + (rng.next_u64() % 10_000)) as i64;
+        q1.0 += 1;
+        q1.1 += a as i128;
+        if a > 9900 {
+            q2.0 += 1;
+            q2.1 += a as i128;
+        }
+        rows.push(vec![Value::Int(i as i64), Value::Int(c), Value::Int(a)]);
+    }
+    let mut tables = Tables::new();
+    tables.insert(
+        "events".into(),
+        Table {
+            columns: vec![
+                ColumnDef { name: "id".into(), ty: Type::Integer, primary_key: true, not_null: true },
+                ColumnDef { name: "category".into(), ty: Type::Integer, primary_key: false, not_null: true },
+                ColumnDef { name: "amount".into(), ty: Type::Integer, primary_key: false, not_null: true },
+            ],
+            rows,
+        },
+    );
+    let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let (s1, _) = parse::parse("SELECT COUNT(*), SUM(amount) FROM events").unwrap();
+    let (s2, _) = parse::parse("SELECT COUNT(*), SUM(amount) FROM events WHERE amount > 9900").unwrap();
+    let (s5, _) = parse::parse("SELECT category, COUNT(*), SUM(amount) FROM events GROUP BY category ORDER BY category").unwrap();
+    assert_eq!(engine::select(&tables, &s1, &[]).unwrap().rows, vec![vec![Value::Int(q1.0), Value::Int(q1.1 as i64)]]);
+    assert_eq!(engine::select(&tables, &s2, &[]).unwrap().rows, vec![vec![Value::Int(q2.0), Value::Int(q2.1 as i64)]]);
+    assert_eq!(engine::select(&tables, &s5, &[]).unwrap().rows.len(), 16);
+    println!("=== db-rt n={n} (load={load_ms:.1} ms) ===");
+    measure("Q1", warmup, reps, || { let _ = engine::select(&tables, &s1, &[]).unwrap(); });
+    measure("Q2", warmup, reps, || { let _ = engine::select(&tables, &s2, &[]).unwrap(); });
+    measure("Q5", warmup, reps, || { let _ = engine::select(&tables, &s5, &[]).unwrap(); });
+    if n == 100_000 {
+        let enc = file::encode(&tables);
+        measure("file_encode", warmup, reps, || { let b = file::encode(&tables); assert!(!b.is_empty()); });
+        measure("file_decode", warmup, reps, || { let d = file::decode(&enc).unwrap(); assert_eq!(d.len(), 1); });
+        println!("  file_bytes: {} ({:.2} B/row)", enc.len(), enc.len() as f64 / n as f64);
+    }
+}
+
+fn main() {
+    match env::args().nth(1).as_deref().unwrap_or("100k") {
+        "100k" => run_scale(100_000, 1, 5),
+        "1m" => run_scale(1_000_000, 1, 3),
+        _ => {
+            run_scale(100_000, 1, 5);
+            run_scale(1_000_000, 1, 3);
+        }
+    }
+}

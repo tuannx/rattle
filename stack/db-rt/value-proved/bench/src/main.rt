@@ -1,0 +1,74 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Zero-`core` microbenchmark calling the proved `db_value` kernel functions
+//! 10,000,000 times with varying inputs (`-O3`; avoids constant folding).
+
+use db_value::{
+    and_truth, count_step, fits, fits_rows, keeps, or_truth, rank, schema_ok, sum_step, MaybeU64,
+    Truth, Type, ValKind,
+};
+
+fn truth_of(x: u64) -> Truth {
+    let m = x % 3;
+    if m == 0 {
+        Truth::Unknown
+    } else if m == 1 {
+        Truth::True
+    } else {
+        Truth::False
+    }
+}
+
+fn kind_of(x: u64) -> ValKind {
+    let m = x % 3;
+    if m == 0 {
+        ValKind::Null
+    } else if m == 1 {
+        ValKind::Int
+    } else {
+        ValKind::Text
+    }
+}
+
+fn main() -> u8 {
+    let mut i: u64 = 0;
+    let mut s: u64 = 1234567;
+    let mut acc: u64 = 0;
+    let iters: u64 = 10000000;
+    while i < iters {
+        s = (s * 6364136223846793005) + 1442695040888963407;
+        let a = truth_of(s);
+        let b = truth_of(s >> 8);
+        let k = kind_of(s >> 16);
+        let ty = if (s & 1) == 0 { Type::Integer } else { Type::Text };
+
+        if keeps(and_truth(a, b)) {
+            acc = acc + 1;
+        }
+        if keeps(or_truth(truth_of(s >> 4), truth_of(s >> 12))) {
+            acc = acc + 2;
+        }
+        if fits(k, ty) {
+            acc = acc + (rank(kind_of(s >> 20)) as u64);
+        }
+        if schema_ok((s & 2) != 0, (s & 4) != 0) {
+            acc = match count_step(acc, (s & 8) == 0) {
+                MaybeU64::Some64(v) => v,
+                MaybeU64::None64 => 0,
+            };
+        }
+        if fits_rows((s >> 32) & 65535, 27, 1000000) {
+            acc = match sum_step(MaybeU64::Some64(acc), MaybeU64::Some64(i & 255)) {
+                MaybeU64::Some64(v) => v,
+                MaybeU64::None64 => acc,
+            };
+        }
+        i = i + 1;
+    }
+    if acc == 0 {
+        1
+    } else {
+        0
+    }
+}

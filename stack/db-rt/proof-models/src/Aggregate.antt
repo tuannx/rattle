@@ -1,0 +1,68 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal model of `aggregate.rs` NULL-skipping and order-independent sum semantics.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌≡◌
+from native.Nat use add_assoc, zero-add
+
+-- Option ℕ representing nullable INTEGER cell (`ONone` = NULL, `OSome x` = Int x).
+pub data OptNat : Type 0 where
+  ONone : OptNat
+  OSome : ℕ → OptNat
+
+abbrev pub opt-add : OptNat → OptNat → OptNat
+opt-add ONone y = y
+opt-add x ONone = x
+opt-add (OSome a) (OSome b) = OSome (a + b)
+
+-- SQL `sum` over a list of nullable integers: empty or all-NULL gives `ONone`.
+abbrev pub sql-sum : List OptNat → OptNat
+sql-sum [] = ONone
+sql-sum (ONone ∷ rest) = sql-sum rest
+sql-sum (OSome x ∷ rest) = opt-add (OSome x) (sql-sum rest)
+
+-- SQL `count(expr)`: counts only non-NULL entries.
+abbrev pub sql-count : List OptNat → ℕ
+sql-count [] = 0
+sql-count (ONone ∷ rest) = sql-count rest
+sql-count (OSome _ ∷ rest) = suc (sql-count rest)
+
+-- ---- Theorems ------------------------------------------------------------
+
+pub empty-group-sum-null : sql-sum [] ≡ ONone
+empty-group-sum-null = refl
+
+pub empty-group-count-zero : sql-count [] ≡ 0
+empty-group-count-zero = refl
+
+pub sum-skips-null : (xs : List OptNat) → sql-sum (ONone ∷ xs) ≡ sql-sum xs
+sum-skips-null _ = refl
+
+pub count-skips-null : (xs : List OptNat) → sql-count (ONone ∷ xs) ≡ sql-count xs
+count-skips-null _ = refl
+
+pub opt-add-comm : (a b : OptNat) → opt-add a b ≡ opt-add b a
+opt-add-comm ONone ONone = refl
+opt-add-comm ONone (OSome _) = refl
+opt-add-comm (OSome _) ONone = refl
+opt-add-comm (OSome a) (OSome b) = ap OSome omega
+
+pub opt-add-assoc : (a b c : OptNat) → opt-add (opt-add a b) c ≡ opt-add a (opt-add b c)
+opt-add-assoc ONone _ _ = refl
+opt-add-assoc (OSome _) ONone _ = refl
+opt-add-assoc (OSome _) (OSome _) ONone = refl
+opt-add-assoc (OSome a) (OSome b) (OSome c) = rw (add_assoc a b c) refl
+
+-- Order-independence: appending in either order yields the same `sql-sum`.
+pub sql-sum-append : (xs ys : List OptNat) → sql-sum (xs ++ ys) ≡ opt-add (sql-sum xs) (sql-sum ys)
+sql-sum-append [] ys = refl
+sql-sum-append (ONone ∷ xs) ys = sql-sum-append xs ys
+sql-sum-append (OSome x ∷ xs) ys = rw (sql-sum-append xs ys, opt-add-assoc (OSome x) (sql-sum xs) (sql-sum ys)) refl
+
+pub sql-count-append : (xs ys : List OptNat) → sql-count (xs ++ ys) ≡ sql-count xs + sql-count ys
+sql-count-append [] ys = sym (zero-add (sql-count ys))
+sql-count-append (ONone ∷ xs) ys = sql-count-append xs ys
+sql-count-append (OSome _ ∷ xs) ys = omega (sql-count-append xs ys)

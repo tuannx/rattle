@@ -285,9 +285,10 @@ mod tests {
 
     #[test]
     fn a_connect_to_a_server_that_says_nothing_ends_at_the_deadline() {
-        // The server takes the connection and says nothing, for longer than the deadline and shorter than a hang.
-        let (address, server) = serve(|peer| {
-            thread::sleep(Duration::from_secs(4));
+        // The server takes the connection and says nothing until the test releases it (or 4 s).
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let (address, server) = serve(move |peer| {
+            let _ = done_rx.recv_timeout(Duration::from_secs(4));
             drop(peer);
         });
         let started = Instant::now();
@@ -297,6 +298,7 @@ mod tests {
         assert!(matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock), "{error}");
         let took = started.elapsed();
         assert!(took >= Duration::from_millis(350) && took < Duration::from_secs(3), "{took:?}");
+        drop(done_tx);
         server.join().unwrap();
     }
 

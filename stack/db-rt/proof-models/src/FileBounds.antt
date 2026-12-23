@@ -1,0 +1,27 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Formal model of `file.rs` pre-allocation guard and `check_schema` invariants.
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌/◌, ◌≤◌
+from std.Bool use Bool, false, true
+from std.Path use refl, subst, ◌≡◌
+
+-- `file.rs` `Reader::len(each)`: accepted count `n` satisfies `n ≤ left / each`.
+-- For positive item size `each`, the total byte size `n * each` never exceeds `left`.
+pub len-guard-bounds-bytes : (n left each : ℕ) → n ≤ left / suc each → n * suc each ≤ left
+len-guard-bounds-bytes n left each h = grind h
+
+-- `check_schema` rule: `primary_key` must imply `not_null`.
+abbrev pub pk-flag-ok : Bool → Bool → Bool
+pk-flag-ok false _ = true
+pk-flag-ok true true = true
+pk-flag-ok true false = false
+
+false-ne-true : false ≡ true → ⊥
+false-ne-true p = subst (λ b. elim b [ true ↦ ⊥ | false ↦ false ≡ false ]) p refl
+
+pub pk-implies-not-null : (pk nn : Bool) → pk-flag-ok pk nn ≡ true → pk ≡ true → nn ≡ true
+pk-implies-not-null false _ _ h = absurd (false-ne-true h)
+pk-implies-not-null true true _ _ = refl
+pk-implies-not-null true false bad _ = absurd (false-ne-true bad)

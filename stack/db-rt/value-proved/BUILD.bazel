@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "db_value",
+    srcs = ["src/lib.rt"],
+    root = "src/lib.rt",
+    uses_core = False,
+)

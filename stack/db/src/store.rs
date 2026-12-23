@@ -85,7 +85,7 @@ impl Database {
                     return engine::run(working, &statement, params);
                 }
                 if !engine::writes(&statement) {
-                    return engine::run(&mut self.tables.clone(), &statement, params);
+                    return engine::select(&self.tables, &statement, params);
                 }
                 let mut next = self.tables.clone();
                 let output = engine::run(&mut next, &statement, params)?;
@@ -104,10 +104,16 @@ impl Database {
         partial.push(".partial");
         let partial = PathBuf::from(partial);
         let mut out = fs::File::create(&partial).map_err(shown)?;
-        out.write_all(&file::encode(tables)).map_err(shown)?;
-        out.sync_all().map_err(shown)?;
+        if let Err(e) = out.write_all(&file::encode(tables)).and_then(|()| out.sync_all()) {
+            drop(out);
+            let _ = fs::remove_file(&partial);
+            return Err(shown(e));
+        }
         drop(out);
-        fs::rename(&partial, &self.path).map_err(shown)?;
+        if let Err(e) = fs::rename(&partial, &self.path) {
+            let _ = fs::remove_file(&partial);
+            return Err(shown(e));
+        }
         // Make the rename itself last; a folder can't be opened to flush on
         // every system, and the data is already on the disk.
         if let Some(folder) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {

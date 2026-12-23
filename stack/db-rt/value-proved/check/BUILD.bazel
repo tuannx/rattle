@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "db_value_check",
+    srcs = ["src/main.rt"],
+    root = "src/main.rt",
+    uses_core = False,
+    deps = ["//stack/db-rt/value-proved:db_value"],
+)

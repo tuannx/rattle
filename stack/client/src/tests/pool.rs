@@ -770,6 +770,7 @@ fn an_answer_sent_before_the_body_was_read_still_counts_in_the_pool() {
 
 #[test]
 fn an_early_error_answer_with_a_request_body_is_not_pooled() {
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let (listener, address) = bind();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -783,8 +784,8 @@ fn an_early_error_answer_with_a_request_body_is_not_pooled() {
         }
         // Answer early with an error, with no `Connection: close`.
         stream.write_all(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\n\r\n").unwrap();
-        // Keep the connection open; the test thread joins us.
-        std::thread::sleep(Duration::from_millis(200));
+        // Keep the connection open until the test thread finishes asserting.
+        let _ = release_rx.recv_timeout(Duration::from_secs(2));
     });
 
     let pool = Pool::new(Limits::default());
@@ -793,6 +794,7 @@ fn an_early_error_answer_with_a_request_body_is_not_pooled() {
     let answer = pool.send(&post, &options()).unwrap();
     assert_eq!(answer.status, 413);
     assert_eq!(pool.len(), 0, "an early error with a request body is not pooled");
+    drop(release_tx);
     server.join().unwrap();
 }
 
@@ -863,6 +865,7 @@ fn two_threads_send_through_one_shared_pool_at_the_same_time() {
     // time, on two separate connections, and both connections go back to
     // the pool. The server holds both answers until both requests have
     // arrived, which proves the two requests overlapped.
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let (listener, address) = bind();
     let server = std::thread::spawn(move || {
         // Accept the two connections the two threads each open.
@@ -879,8 +882,8 @@ fn two_threads_send_through_one_shared_pool_at_the_same_time() {
         // Both requests have arrived; now answer both.
         stream1.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\none").unwrap();
         stream2.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\ntwo").unwrap();
-        // Keep both open so the pool can hold them.
-        std::thread::sleep(Duration::from_millis(300));
+        // Keep both open until the test thread finishes asserting.
+        let _ = release_rx.recv_timeout(Duration::from_secs(2));
         2
     });
 
@@ -897,6 +900,7 @@ fn two_threads_send_through_one_shared_pool_at_the_same_time() {
 
     let ra = a.join().unwrap();
     let rb = b.join().unwrap();
+    drop(release_tx);
     // Each thread got one of the two answers.
     assert!(ra.body == b"one" || ra.body == b"two", "first answer: {:?}", ra.body);
     assert!(rb.body == b"one" || rb.body == b"two", "second answer: {:?}", rb.body);

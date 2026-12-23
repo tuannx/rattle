@@ -32,6 +32,8 @@ pub const MAX_DEPTH: usize = 64;
 enum Token {
     Word(String),
     Int(i64),
+    /// The magnitude `9223372036854775808`, valid only right after unary `-`.
+    MinInt,
     Text(String),
     Param,
     Symbol(&'static str),
@@ -66,7 +68,11 @@ fn lex(sql: &str) -> Result<Vec<Token>, String> {
                 i += 1;
             }
             let text: String = chars[start..i].iter().collect();
-            out.push(Token::Int(text.parse().map_err(|_| format!("{text} is too large for an integer"))?));
+            if text == "9223372036854775808" {
+                out.push(Token::MinInt);
+            } else {
+                out.push(Token::Int(text.parse().map_err(|_| format!("{text} is too large for an integer"))?));
+            }
         } else if c == '\'' {
             let mut text = String::new();
             i += 1;
@@ -414,12 +420,18 @@ impl Parser {
             if self.depth > MAX_DEPTH {
                 return Err(format!("an expression nests deeper than {MAX_DEPTH}"));
             }
+            if matches!(self.peek(), Some(Token::MinInt)) {
+                self.at += 1;
+                self.depth -= 1;
+                return Ok(Expr::Value(Value::Int(i64::MIN)));
+            }
             let inner = self.unary();
             self.depth -= 1;
             return Ok(Expr::Neg(Box::new(inner?)));
         }
         match self.next() {
             Some(Token::Int(n)) => Ok(Expr::Value(Value::Int(n))),
+            Some(Token::MinInt) => Err("9223372036854775808 is too large for an integer".into()),
             Some(Token::Text(t)) => Ok(Expr::Value(Value::Text(t))),
             Some(Token::Param) => {
                 self.params += 1;
@@ -667,8 +679,8 @@ fn expr_depth(expr: &Expr) -> usize {
 /// functions only when `(` follows.
 const NOT_INNER: [&str; 6] = ["cross", "full", "left", "natural", "outer", "right"];
 
-const KEYWORDS: [&str; 35] = [
-    "and", "as", "asc", "begin", "by", "commit", "create", "delete", "desc", "drop", "exists", "from", "group", "having",
+const KEYWORDS: [&str; 36] = [
+    "and", "as", "asc", "begin", "by", "commit", "create", "delete", "desc", "distinct", "drop", "exists", "from", "group", "having",
     "if", "inner", "insert", "into", "is", "join", "key", "limit", "not", "null", "offset", "on", "or", "order", "primary", "rollback",
     "select", "set", "table", "update", "values",
 ];
