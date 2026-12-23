@@ -173,6 +173,26 @@ fn eval(expr: &Expr, table: &Table, scope: Scope, params: &[Value]) -> Result<Va
     })
 }
 
+fn binary_cmp(op: Op, a: &Value, b: &Value) -> Result<Value, String> {
+    if *a == Value::Null || *b == Value::Null {
+        return Ok(Value::Null);
+    }
+    match (a, b) {
+        (Value::Int(_), Value::Int(_)) | (Value::Text(_), Value::Text(_)) => {
+            let order = a.sort_cmp(b);
+            Ok(Value::of_truth(Some(match op {
+                Op::Eq => order.is_eq(),
+                Op::Ne => order.is_ne(),
+                Op::Lt => order.is_lt(),
+                Op::Le => order.is_le(),
+                Op::Gt => order.is_gt(),
+                _ => order.is_ge(),
+            })))
+        }
+        _ => Err(format!("{op:?} can't take {} and {}", shown(a), shown(b))),
+    }
+}
+
 fn binary(op: Op, a: Value, b: Value) -> Result<Value, String> {
     if a == Value::Null || b == Value::Null {
         return Ok(Value::Null);
@@ -312,7 +332,7 @@ pub fn run(tables: &mut Tables, statement: &Statement, params: &[Value]) -> Resu
             if targets.iter().collect::<BTreeSet<_>>().len() != targets.len() {
                 return Err("a column is named twice".into());
             }
-            if table.rows.len() + rows.len() > MAX_ROWS {
+            if table.rows.len().saturating_add(rows.len()) > MAX_ROWS {
                 return Err(format!("a table holds {MAX_ROWS} rows at most"));
             }
             let mut copy = table.clone();
@@ -627,9 +647,12 @@ fn eval_idx(expr: &IExpr, scope: Scope, params: &[Value]) -> Result<Value, Strin
             Scope::None => return Err("no column can be named here".into()),
         },
         IExpr::Agg(agg, inner) => match scope {
-            Scope::Group(rows) => {
-                aggregate::fold(*agg, rows.iter().copied().map(|row| eval_idx(inner, Scope::Row(row), params)))?
-            }
+            Scope::Group(rows) => match inner.as_ref() {
+                IExpr::Col(idx) => {
+                    aggregate::fold_refs(*agg, rows.iter().copied().map(|row| &row[*idx]))?
+                }
+                _ => aggregate::fold(*agg, rows.iter().copied().map(|row| eval_idx(inner, Scope::Row(row), params)))?,
+            },
             _ => return Err("an aggregate needs a group".into()),
         },
         IExpr::Count(inner) => match scope {
@@ -662,7 +685,33 @@ fn eval_idx(expr: &IExpr, scope: Scope, params: &[Value]) -> Result<Value, Strin
             let (a, b) = (eval_idx(a, scope, params)?.truth()?, eval_idx(b, scope, params)?.truth()?);
             Value::of_truth(or_truth(a, b))
         }
-        IExpr::Binary(op, a, b) => binary(*op, eval_idx(a, scope, params)?, eval_idx(b, scope, params)?)?,
+        IExpr::Binary(op, a, b) => match (op, a.as_ref(), b.as_ref()) {
+            (
+                Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge,
+                IExpr::Col(idx),
+                IExpr::Value(rhs),
+            ) => match scope {
+                Scope::Row(row) => binary_cmp(*op, &row[*idx], rhs)?,
+                Scope::Group(rows) => match rows.first() {
+                    Some(row) => binary_cmp(*op, &row[*idx], rhs)?,
+                    None => return Err("no column can be named in an empty group".into()),
+                },
+                Scope::None => return Err("no column can be named here".into()),
+            },
+            (
+                Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge,
+                IExpr::Value(lhs),
+                IExpr::Col(idx),
+            ) => match scope {
+                Scope::Row(row) => binary_cmp(*op, lhs, &row[*idx])?,
+                Scope::Group(rows) => match rows.first() {
+                    Some(row) => binary_cmp(*op, lhs, &row[*idx])?,
+                    None => return Err("no column can be named in an empty group".into()),
+                },
+                Scope::None => return Err("no column can be named here".into()),
+            },
+            _ => binary(*op, eval_idx(a, scope, params)?, eval_idx(b, scope, params)?)?,
+        },
     })
 }
 

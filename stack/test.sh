@@ -255,19 +255,25 @@ if [ "$jobs" -eq 1 ]; then
   exit 0
 fi
 
-# Parallel DAG wave execution (bash 3.2 compatible: no associative arrays, no wait -n).
+# Parallel dynamic DAG scheduler (bash 3.2 compatible: no associative arrays, no wait -n).
+# Launches any ready crate as soon as a worker slot frees up, eliminating wave-tail stalls.
 logdir=$(mktemp -d "$out/.logs.XXXXXX")
 trap 'rm -rf "$logdir"' EXIT
 done_set=" "
-remaining=("${selected[@]}")
+started_set=" "
 failed=0
-printed=()
+active_pids=()
+active_names=()
+active_logs=()
+total=${#selected[@]}
+finished=0
 
-while [ "${#remaining[@]}" -gt 0 ]; do
-  wave=()
-  next_remaining=()
-  for spec in "${remaining[@]}"; do
+while [ "$finished" -lt "$total" ]; do
+  # 1. Start every ready crate while slots are free.
+  for spec in "${selected[@]}"; do
+    [ "${#active_pids[@]}" -ge "$jobs" ] && break
     IFS=: read -r folder name deps <<< "$spec"
+    [[ $started_set == *" $name "* ]] && continue
     ready=1
     for dep in ${deps//,/ }; do
       if { [ $# -eq 0 ] || [[ $needed == *" $dep "* ]]; } && [[ $done_set != *" $dep "* ]]; then
@@ -275,56 +281,61 @@ while [ "${#remaining[@]}" -gt 0 ]; do
         break
       fi
     done
-    if [ "$ready" -eq 1 ]; then
-      wave+=("$spec")
-    else
-      next_remaining+=("$spec")
+    [ "$ready" -eq 1 ] || continue
+    [ "$failed" -ne 0 ] && break
+    do_build=0
+    do_test=0
+    [[ $stale_list == *" $name "* ]] && do_build=1
+    if [ -z "${STACK_BUILD_ONLY:-}" ] && { [ $# -eq 0 ] || [[ $want == *" $folder "* ]]; }; then
+      do_test=1
     fi
+    log="$logdir/$name.log"
+    : > "$log"
+    run_one_crate "$folder" "$name" "$deps" "$do_build" "$do_test" "$log" &
+    active_pids+=($!)
+    active_names+=("$name")
+    active_logs+=("$log")
+    started_set+="$name "
   done
-  if [ "${#wave[@]}" -eq 0 ]; then
-    printf 'test.sh: dependency cycle or unresolved crate in %s\n' "${remaining[*]}" >&2
+
+  if [ "${#active_pids[@]}" -eq 0 ]; then
+    if [ "$failed" -ne 0 ]; then
+      exit 1
+    fi
+    printf 'test.sh: dependency cycle or unresolved crate\n' >&2
     exit 2
   fi
-  i=0
-  while [ "$i" -lt "${#wave[@]}" ]; do
-    pids=()
-    batch_names=()
-    batch_logs=()
-    count=0
-    while [ "$i" -lt "${#wave[@]}" ] && [ "$count" -lt "$jobs" ]; do
-      spec=${wave[$i]}
-      IFS=: read -r folder name deps <<< "$spec"
-      do_build=0
-      do_test=0
-      [[ $stale_list == *" $name "* ]] && do_build=1
-      if [ -z "${STACK_BUILD_ONLY:-}" ] && { [ $# -eq 0 ] || [[ $want == *" $folder "* ]]; }; then
-        do_test=1
-      fi
-      log="$logdir/$name.log"
-      : > "$log"
-      run_one_crate "$folder" "$name" "$deps" "$do_build" "$do_test" "$log" &
-      pids+=($!)
-      batch_names+=("$name")
-      batch_logs+=("$log")
-      i=$((i + 1))
-      count=$((count + 1))
-    done
-    for k in "${!pids[@]}"; do
+
+  # 2. Reap any finished job(s).
+  reaped=0
+  next_pids=()
+  next_names=()
+  next_logs=()
+  for k in "${!active_pids[@]}"; do
+    pid=${active_pids[$k]}
+    if kill -0 "$pid" 2>/dev/null; then
+      next_pids+=("$pid")
+      next_names+=("${active_names[$k]}")
+      next_logs+=("${active_logs[$k]}")
+    else
       rc=0
-      wait "${pids[$k]}" || rc=$?
-      name=${batch_names[$k]}
-      log=${batch_logs[$k]}
-      cat "$log"
-      printed+=("$name")
+      wait "$pid" || rc=$?
+      name=${active_names[$k]}
+      cat "${active_logs[$k]}"
+      finished=$((finished + 1))
+      reaped=1
       if [ "$rc" -ne 0 ]; then
         failed=1
       else
         done_set+="$name "
       fi
-    done
+    fi
   done
-  if [ "$failed" -ne 0 ]; then
-    exit 1
+  active_pids=(${next_pids[@]+"${next_pids[@]}"})
+  active_names=(${next_names[@]+"${next_names[@]}"})
+  active_logs=(${next_logs[@]+"${next_logs[@]}"})
+  if [ "$reaped" -eq 0 ]; then
+    sleep 0.05
   fi
-  remaining=(${next_remaining[@]+"${next_remaining[@]}"})
 done
+[ "$failed" -eq 0 ] || exit 1

@@ -148,6 +148,7 @@ pub fn joined(
     let find = |name: &str| tables.get(name).ok_or_else(|| format!("no table {name}"));
     let mut sources: Vec<Source> = Vec::new();
     let mut out = Table { columns: Vec::new(), rows: Vec::new() };
+    let mut first_rows: Option<&[Vec<Value>]> = None;
     let mut spent = 0usize;
     let first = std::iter::once((name, alias, None));
     for (name, alias, on) in first.chain(joins.iter().map(|j| (j.table.as_str(), j.alias.as_deref(), Some(&j.on)))) {
@@ -167,9 +168,11 @@ pub fn joined(
             ..c.clone()
         }));
         let Some(on) = on else {
-            out.rows = table.rows.clone();
+            // Borrow the first table directly instead of cloning all its rows.
+            first_rows = Some(&table.rows);
             continue;
         };
+        let left_rows: &[Vec<Value>] = first_rows.take().unwrap_or(&out.rows);
         // ON sees the tables joined so far, not the later ones.
         let mut on = on.clone();
         resolve(&mut on, &sources, true)?;
@@ -182,9 +185,9 @@ pub fn joined(
                 for row in table.rows.iter().filter(|row| row[new] != Value::Null) {
                     by_value.entry(&row[new]).or_default().push(row);
                 }
-                out.rows.iter().fold(0usize, |n, row| n.saturating_add(by_value.get(&row[old]).map_or(0, Vec::len)))
+                left_rows.iter().fold(0usize, |n, row| n.saturating_add(by_value.get(&row[old]).map_or(0, Vec::len)))
             }
-            None => out.rows.len().saturating_mul(table.rows.len()),
+            None => left_rows.len().saturating_mul(table.rows.len()),
         };
         spent = spent.saturating_add(pairs.saturating_mul(width));
         if spent > MAX_JOIN_WORK {
@@ -192,7 +195,7 @@ pub fn joined(
         }
         let every: Vec<&Vec<Value>> = if key.is_none() { table.rows.iter().collect() } else { Vec::new() };
         let mut rows = Vec::new();
-        for left in &out.rows {
+        for left in left_rows {
             let matching: &[&Vec<Value>] = match key {
                 Some((old, _)) => by_value.get(&left[old]).map_or(&[], Vec::as_slice),
                 None => &every,
