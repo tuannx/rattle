@@ -21,13 +21,14 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 RATTLE_LIB=${RATTLE_LIB:-/opt/rattle/rattle/library}
 HARNESS=${HARNESS:-/harness}
 OUT=${DB_RT_OUT:-/tmp/db-rt-out}
+OPT=${DB_RT_OPT:-}
 LIBS=core,os,access,global,alloc,heap,std
 
 rm -rf "$OUT"
 mkdir -p "$OUT/std" "$OUT/lib" "$OUT/tests" "$OUT/prog"
 
-echo "== [1/4] Building Rattle db-rt CLI binary (--unproved) =="
-rattle build --unproved --crate-name db_rt_bin --output "$OUT/db-rt" \
+echo "== [1/4] Building Rattle db-rt CLI binary (--unproved ${OPT:-dev}) =="
+rattle build --unproved ${OPT:+$OPT} --crate-name db_rt_bin --output "$OUT/db-rt" \
   --library-crates "$LIBS" \
   core="$RATTLE_LIB/core/src/lib.rt" \
   os="$RATTLE_LIB/os/src/lib.rt,core" \

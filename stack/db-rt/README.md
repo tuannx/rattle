@@ -22,7 +22,31 @@ Standalone **pure `.rt`** port of [`stack/db`](../db/README.md), compiled exclus
 
 Note: `proof-models/` checks abstract invariants matching `stack/db` / `stack/db-rt`; it does not yet claim a refinement theorem over the compiled machine code.
 
-## Build & test in Docker (x86-64 Linux)
+## Fast DX (`dx.sh`)
+
+```sh
+./stack/db-rt/dx.sh proof         # AnTT warm-cache check (~0.03 s)
+./stack/db-rt/dx.sh proof-clean   # AnTT full --no-cache check (~0.63 s)
+./stack/db-rt/dx.sh build         # Rattle dev build in Docker (~3 s)
+./stack/db-rt/dx.sh build-o3      # Rattle -O3 build in Docker (~5 s)
+./stack/db-rt/dx.sh test          # All 92 tests via real Rattle harness (~20 s)
+./stack/db-rt/dx.sh bench all     # SplitMix64 100K/1M -O3 benchmark in Docker
+```
+
+## Measured performance (`SplitMix64(0xA17_5EED_0000_0001)`, Apple M1 Max)
+
+| Metric | `db-rt` (`rattle dev`) | `db-rt` (`rattle -O3`, Docker x86-64) | `stack/db` (`rustc -O`, native arm64) | SQLite |
+|---|---:|---:|---:|---:|
+| Compile | **3 s** | **5 s** | `2.3 s` | — |
+| Binary size | **539 KB** | **636 KB** | `793 KB` | `6.27 MB` |
+| 100K `Q1` / `Q2` / `Q5` | `0.43 / 1.92 / 4.04 ms` | **`0.36 / 1.21 / 2.61 ms`** | `0.38 / 0.77 / 2.80 ms` | `3.09 / 2.88 / 23.33 ms` (`3.35.5`) |
+| 100K `file_encode` / `decode` | `6.68 / 12.16 ms` | **`4.99 / 10.11 ms`** | `4.32 / 11.03 ms` | — |
+| 1M `load` | — | **`13.2 ms`** | `17.3 ms` | — |
+| 1M `Q1` / `Q2` / `Q5` | — | **`3.25 / 12.39 / 37.13 ms`** | `3.69 / 6.78 / 32.75 ms` | `34.67 / 32.58 / 267.12 ms` (`3.55.0`) |
+
+On-disk size at 100K rows (3 INT cols): `2,700,108 B` (`27.00 B/row`).
+
+## Build & test directly in Docker (x86-64 Linux)
 
 ```sh
 docker run --rm --platform linux/amd64 \
