@@ -10,7 +10,7 @@
 //! file is refused whole and never half read. The sum finds damage, not
 //! tampering: whoever can write the file can write a good sum.
 
-use crate::engine::{Table, Tables};
+use crate::engine::{self, Table, Tables};
 use crate::parse::ColumnDef;
 use crate::value::{Type, Value};
 
@@ -159,6 +159,7 @@ pub fn decode(bytes: &[u8]) -> Result<Tables, String> {
             rows.push(row);
         }
         let table = Table { columns, rows };
+        engine::check_schema(&name, &table.columns).map_err(|e| format!("table {name}: {e}"))?;
         table.check().map_err(|e| format!("table {name}: {e}"))?;
         if tables.insert(name.clone(), table).is_some() {
             return Err(format!("table {name} is there twice"));

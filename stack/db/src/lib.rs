@@ -18,8 +18,8 @@
 //! (the `postgres` crate speaks to one).
 //!
 //! The properties it keeps, tested in `tests.rs`, `aggregate_tests.rs`,
-//! `analysis_tests.rs`, `having_tests.rs`, `expr_tests.rs`, `join/tests.rs` and
-//! `review_tests.rs`:
+//! `analysis_tests.rs`, `compat_tests.rs`, `having_tests.rs`, `expr_tests.rs`,
+//! `join/tests.rs` and `review_tests.rs`:
 //! - SQL is CREATE TABLE (INTEGER and TEXT columns, PRIMARY KEY, NOT
 //!   NULL), DROP TABLE, INSERT, SELECT (WHERE, GROUP BY, HAVING, ORDER
 //!   BY, LIMIT, OFFSET, `count(*)`, `count(expr)` and the aggregates
@@ -70,6 +70,8 @@ pub mod value;
 mod aggregate_tests;
 #[cfg(test)]
 mod analysis_tests;
+#[cfg(test)]
+mod compat_tests;
 #[cfg(test)]
 mod depth_tests;
 #[cfg(test)]

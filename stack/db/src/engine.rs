@@ -21,7 +21,7 @@
 //! `JOIN ... ON` builds one table from several before any of that (see
 //! `join`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::aggregate;
 use crate::join::{self, Exprs};
@@ -46,7 +46,11 @@ impl Table {
     /// Whether every row fits its columns: the type, NOT NULL, and a
     /// primary key that no two rows share.
     pub fn check(&self) -> Result<(), String> {
-        let mut keys: Vec<BTreeSet<&Value>> = vec![BTreeSet::new(); self.columns.len()];
+        let mut keys: Vec<Option<HashSet<&Value>>> = self
+            .columns
+            .iter()
+            .map(|c| c.primary_key.then(|| HashSet::with_capacity(self.rows.len())))
+            .collect();
         for row in &self.rows {
             if row.len() != self.columns.len() {
                 return Err("a row has the wrong number of values".into());
@@ -58,8 +62,10 @@ impl Table {
                 if column.not_null && *value == Value::Null {
                     return Err(format!("column {} may not be NULL", column.name));
                 }
-                if column.primary_key && !keys[i].insert(value) {
-                    return Err(format!("column {}: {} is there already", column.name, shown(value)));
+                if let Some(seen) = keys[i].as_mut() {
+                    if !seen.insert(value) {
+                        return Err(format!("column {}: {} is there already", column.name, shown(value)));
+                    }
                 }
             }
         }
@@ -241,6 +247,36 @@ fn column_names(table: &Table, picks: &[Pick]) -> Vec<String> {
     columns
 }
 
+/// Whether a table's name and column definitions satisfy the invariants
+/// CREATE TABLE enforces: non-empty names without `.`, no duplicate column
+/// names, at most one primary key column, and every primary key NOT NULL.
+pub(crate) fn check_schema(name: &str, columns: &[ColumnDef]) -> Result<(), String> {
+    if name.is_empty() || name.contains('.') {
+        return Err(format!("invalid table name {name:?}"));
+    }
+    let mut seen = BTreeSet::new();
+    for column in columns {
+        if column.name.is_empty() || column.name.contains('.') {
+            return Err(format!("invalid column name {:?}", column.name));
+        }
+        if !seen.insert(&column.name) {
+            return Err(format!("column {} is named twice", column.name));
+        }
+        if column.primary_key && !column.not_null {
+            return Err(format!("column {}: primary key must be not null", column.name));
+        }
+    }
+    if columns.iter().filter(|c| c.primary_key).count() > 1 {
+        return Err("a table has one primary key column at most".into());
+    }
+    Ok(())
+}
+
+/// Runs a read-only SELECT without cloning the database tables.
+pub fn select(tables: &Tables, statement: &Statement, params: &[Value]) -> Result<Output, String> {
+    run_select(tables, statement, params)
+}
+
 /// Runs one statement that is not BEGIN, COMMIT or ROLLBACK (those belong
 /// to the caller, who owns the copies).
 pub fn run(tables: &mut Tables, statement: &Statement, params: &[Value]) -> Result<Output, String> {
@@ -249,15 +285,7 @@ pub fn run(tables: &mut Tables, statement: &Statement, params: &[Value]) -> Resu
             if tables.contains_key(name) {
                 return if *if_not_exists { Ok(Output::default()) } else { Err(format!("table {name} is there already")) };
             }
-            let mut seen = BTreeSet::new();
-            for column in columns {
-                if !seen.insert(&column.name) {
-                    return Err(format!("column {} is named twice", column.name));
-                }
-            }
-            if columns.iter().filter(|c| c.primary_key).count() > 1 {
-                return Err("a table has one primary key column at most".into());
-            }
+            check_schema(name, columns)?;
             tables.insert(name.clone(), Table { columns: columns.clone(), rows: Vec::new() });
             Ok(Output::default())
         }
@@ -298,6 +326,12 @@ pub fn run(tables: &mut Tables, statement: &Statement, params: &[Value]) -> Resu
         Statement::Update { table: name, set, filter } => {
             let table = tables.get(name).ok_or_else(|| format!("no table {name}"))?;
             let targets: Vec<(usize, &Expr)> = set.iter().map(|(n, e)| Ok((table.column(n)?, e))).collect::<Result<_, String>>()?;
+            for &(_, expr) in &targets {
+                aggregate::check_columns(expr, &table.columns)?;
+            }
+            if let Some(f) = filter {
+                aggregate::check_columns(f, &table.columns)?;
+            }
             let mut copy = table.clone();
             let mut changed = 0;
             for (old, new) in table.rows.iter().zip(copy.rows.iter_mut()) {
@@ -314,19 +348,43 @@ pub fn run(tables: &mut Tables, statement: &Statement, params: &[Value]) -> Resu
         }
         Statement::Delete { table: name, filter } => {
             let table = tables.get(name).ok_or_else(|| format!("no table {name}"))?;
-            let mut kept = Vec::new();
-            for row in &table.rows {
-                if !keeps(filter, table, Scope::Row(&row[..]), params)? {
-                    kept.push(row.clone());
+            if let Some(f) = filter {
+                aggregate::check_columns(f, &table.columns)?;
+            }
+            // Collect matching row indices first so a zero-match DELETE clones
+            // no rows at all, and a matching DELETE drops rows in place.
+            let mut drop_indices = Vec::new();
+            for (idx, row) in table.rows.iter().enumerate() {
+                if keeps(filter, table, Scope::Row(&row[..]), params)? {
+                    drop_indices.push(idx);
                 }
             }
-            let changed = table.rows.len() - kept.len();
-            if let Some(table) = tables.get_mut(name) {
-                table.rows = kept;
+            let changed = drop_indices.len();
+            if changed > 0 {
+                if let Some(table) = tables.get_mut(name) {
+                    let mut idx = 0usize;
+                    let mut next = drop_indices.into_iter().peekable();
+                    table.rows.retain(|_| {
+                        let drop = next.peek() == Some(&idx);
+                        if drop {
+                            next.next();
+                        }
+                        idx += 1;
+                        !drop
+                    });
+                }
             }
             Ok(Output { changed, ..Output::default() })
         }
-        Statement::Select { table: name, alias, joins, picks, filter, group, having, order, limit, offset } => {
+        Statement::Select { .. } => run_select(tables, statement, params),
+        Statement::Begin | Statement::Commit | Statement::Rollback => Err("BEGIN, COMMIT and ROLLBACK are run by the database".into()),
+    }
+}
+
+fn run_select(tables: &Tables, statement: &Statement, params: &[Value]) -> Result<Output, String> {
+            let Statement::Select { table: name, alias, joins, picks, filter, group, having, order, limit, offset } = statement else {
+                return Err("select expects a SELECT statement".into());
+            };
             // The names are rewritten first, so what follows sees one table
             // and plain names whether or not the query joins or qualifies.
             let mut exprs = Exprs { picks: picks.clone(), filter: filter.clone(), group: group.clone(), having: having.clone(), order: order.clone() };
@@ -476,9 +534,6 @@ pub fn run(tables: &mut Tables, statement: &Statement, params: &[Value]) -> Resu
             let columns = column_names(table, picks);
             let out: Vec<Vec<Value>> = keyed.into_iter().skip(skip).take(take).map(|(_, row)| row).collect();
             Ok(Output { columns, rows: out, changed: 0 })
-        }
-        Statement::Begin | Statement::Commit | Statement::Rollback => Err("BEGIN, COMMIT and ROLLBACK are run by the database".into()),
-    }
 }
 
 /// Whether a statement can change the tables.

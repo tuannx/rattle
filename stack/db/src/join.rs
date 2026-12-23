@@ -15,7 +15,7 @@
 //! `ON` that is one equality between two columns of the same type looks the
 //! new table's rows up by value, so only the pairs that match are counted.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use crate::engine::{self, Table, Tables};
 use crate::parse::{ColumnDef, Expr, Join, Op, Pick};
@@ -175,9 +175,10 @@ pub fn joined(
         resolve(&mut on, &sources, true)?;
         let width = out.columns.len() + size(&on);
         let key = key(&on, &out.columns, offset);
-        let mut by_value: BTreeMap<&Value, Vec<&Vec<Value>>> = BTreeMap::new();
+        let mut by_value: HashMap<&Value, Vec<&Vec<Value>>> = HashMap::new();
         let pairs = match key {
             Some((old, new)) => {
+                by_value.reserve(table.rows.len());
                 for row in table.rows.iter().filter(|row| row[new] != Value::Null) {
                     by_value.entry(&row[new]).or_default().push(row);
                 }
