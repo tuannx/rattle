@@ -12,7 +12,8 @@
 #   ./stack/db-rt/value-proved/prove.sh check       # interface + contracts + theorem + typing
 #   ./stack/db-rt/value-proved/prove.sh verdict     # full chain -> verified x86-64 ELF, run & assert 0
 #   ./stack/db-rt/value-proved/prove.sh try <fn>    # fast --trial --only <fn> --no-callees
-#   ./stack/db-rt/value-proved/prove.sh ablation    # verify broken and_truth is rejected
+#   ./stack/db-rt/value-proved/prove.sh ablation    # verify 3 mutations (and_truth, fits_rows, schema_ok) are rejected
+#   ./stack/db-rt/value-proved/prove.sh bench       # zero-core -O3 microbenchmark (10M mixed kernel ops)
 #   ./stack/db-rt/value-proved/prove.sh fresh       # clear /tmp/db_value_zc caches and run verdict
 #   ./stack/db-rt/value-proved/prove.sh stop        # stop & remove warm container `rattle-dx`
 set -euo pipefail
@@ -211,22 +212,52 @@ mkdir -p "$OUT"
 SRC=/work/src/lib.rt
 
 if [ "$MODE" = "ablation" ]; then
-  ABL=/tmp/db_value_ablation
-  rm -rf "$ABL" && mkdir -p "$ABL/src"
-  cp /work/src/lib.rt "$ABL/src/lib.rt"
-  perl -0777 -i -pe 's/(Truth::False => match b \{\s+Truth::Unknown => )Truth::False/$1Truth::Unknown/' "$ABL/src/lib.rt"
-  if cmp -s /work/src/lib.rt "$ABL/src/lib.rt"; then
-    echo "ERROR: ablation mutation did not apply!" >&2
-    exit 1
-  fi
-  echo "=== ablation: interface + contracts + theorem (MUST FAIL) ==="
-  rattle interface --crate-name db_value --output "$ABL/db_value.rti" --codegen-output "$ABL/db_value.rtc" --untracked "$ABL/src/lib.rt"
-  rattle contracts --crate-name db_value --output "$ABL/db_value.contracts" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/specs/Lib.antt" --untracked "$ABL/src/lib.rt"
-  if rattle theorem --crate-name db_value --contracts "$ABL/db_value.contracts" --output "$ABL/db_value.theorem" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/proofs/Lib.antt" --untracked "$ABL/src/lib.rt"; then
-    echo "ERROR: broken and_truth unexpectedly proved!" >&2
-    exit 1
-  fi
-  echo "ABLATION CAUGHT: zero-core rattle theorem rejected broken and_truth."
+  run_mutation() {
+    local label="$1" perl_expr="$2"
+    local ABL="/tmp/db_value_abl_${label}"
+    rm -rf "$ABL" && mkdir -p "$ABL/src"
+    cp /work/src/lib.rt "$ABL/src/lib.rt"
+    perl -0777 -i -pe "$perl_expr" "$ABL/src/lib.rt"
+    if cmp -s /work/src/lib.rt "$ABL/src/lib.rt"; then
+      echo "ERROR: mutation '$label' did not apply!" >&2
+      exit 1
+    fi
+    echo "=== ablation [$label]: interface + contracts + theorem (MUST FAIL) ==="
+    rattle interface --crate-name db_value --output "$ABL/db_value.rti" --codegen-output "$ABL/db_value.rtc" --untracked "$ABL/src/lib.rt"
+    rattle contracts --crate-name db_value --output "$ABL/db_value.contracts" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/specs/Lib.antt" --untracked "$ABL/src/lib.rt"
+    set +e
+    local msg
+    msg=$(rattle theorem --crate-name db_value --contracts "$ABL/db_value.contracts" --output "$ABL/db_value.theorem" --threads 8 --checked-logic /cache/logic.checked --logic-hashes /cache/logic.hashes "${LOGIC_ARGS[@]}" --antt "Lib.antt=/work/proofs/Lib.antt" --untracked "$ABL/src/lib.rt" 2>&1)
+    local rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then
+      echo "ERROR: mutation '$label' unexpectedly proved!" >&2
+      exit 1
+    fi
+    echo "$msg" | grep -E "error:|goal |-- at " | head -n 6
+    echo "ABLATION CAUGHT [$label] (exit $rc)"
+  }
+  run_mutation and_truth 's/(Truth::False => match b \{\s+Truth::Unknown => )Truth::False/$1Truth::Unknown/'
+  run_mutation fits_rows 's/n <= left \/ each/n < left \/ each/'
+  run_mutation schema_ok 's/!primary_key \|\| not_null/true/'
+  echo "ALL 3/3 ABLATION MUTATIONS CAUGHT!"
+  exit 0
+fi
+
+if [ "$MODE" = "bench" ]; then
+  echo "=== zero-core -O3 microbenchmark (10,000,000 mixed kernel iters) ==="
+  time rattle build --unproved -O3 --crate-name db_value_bench --output "$OUT/db_value_bench" \
+    db_value=/work/src/lib.rt \
+    db_value_bench=/work/bench/src/main.rt,db_value
+  t0=$(date +%s%N)
+  "$OUT/db_value_bench"
+  t1=$(date +%s%N)
+  ns=$((t1 - t0))
+  ms=$(awk "BEGIN { printf \"%.2f\", $ns / 1000000 }")
+  ns_iter=$(awk "BEGIN { printf \"%.2f\", $ns / 10000000 }")
+  mops=$(awk "BEGIN { printf \"%.1f\", 10000000 / ($ns / 1000000000) / 1000000 }")
+  echo "10M iters (8 kernel calls/iter = 80M calls): ${ms} ms (${ns_iter} ns/iter, ${mops} M iters/s)"
+  ls -lh "$OUT/db_value_bench"
   exit 0
 fi
 

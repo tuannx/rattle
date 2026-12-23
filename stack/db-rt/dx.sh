@@ -10,7 +10,8 @@
 #   ./stack/db-rt/dx.sh prove-2b         # Zero-core Stage 2b contracts+theorem+typing (warm sidecar)
 #   ./stack/db-rt/dx.sh verdict          # Zero-core full rattle verdict -> verified ELF (warm sidecar)
 #   ./stack/db-rt/dx.sh verdict-fresh    # Same with empty /tmp/db_value_zc caches
-#   ./stack/db-rt/dx.sh ablation         # Confirm broken and_truth is rejected
+#   ./stack/db-rt/dx.sh ablation         # Confirm 3 mutations (and_truth/fits_rows/schema_ok) are rejected
+#   ./stack/db-rt/dx.sh bench-2b         # Zero-core -O3 kernel microbenchmark (10M iters)
 #   ./stack/db-rt/dx.sh stop             # Stop & remove warm container `rattle-dx`
 #   ./stack/db-rt/dx.sh build            # Rattle dev build in Docker (~3 s)
 #   ./stack/db-rt/dx.sh build-o3         # Rattle -O3 build in Docker (~5 s)
@@ -48,6 +49,9 @@ case "$cmd" in
     ;;
   ablation)
     exec "$HERE/value-proved/prove.sh" ablation
+    ;;
+  bench-2b)
+    exec "$HERE/value-proved/prove.sh" bench
     ;;
   stop)
     exec "$HERE/value-proved/prove.sh" stop
@@ -113,7 +117,7 @@ case "$cmd" in
       ' -- "$scale"
     ;;
   *)
-    echo "usage: $0 {proof|proof-clean|try <fn>|prove-2b|verdict|verdict-fresh|ablation|stop|build|build-o3|inc|test|bench [100k|1m|all]}" >&2
+    echo "usage: $0 {proof|proof-clean|try <fn>|prove-2b|verdict|verdict-fresh|ablation|bench-2b|stop|build|build-o3|inc|test|bench [100k|1m|all]}" >&2
     exit 2
     ;;
 esac

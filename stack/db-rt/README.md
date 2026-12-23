@@ -33,8 +33,10 @@ Standalone **pure `.rt`** port of [`stack/db`](../db/README.md), compiled exclus
 | `db_value_check` + `rattle verdict` → ELF | `7.7 s` (`78 KB`) | **`7.22 s`** (**`78 KB`**, exit `0`) |
 | Total end-to-end | `18.7 s` | **`17.61 s`** |
 
-  - Ablation verified: mutating `and_truth` (`(False, Unknown) -> Unknown`) makes zero-`core` `rattle theorem` reject the crate with counterexample `(False, Unknown) -> Unknown ≠ False`.
-  - Scope note: Stage 2b currently proves the 15-function zero-`core` kernel (`value-proved/`); the remaining `stack/db-rt/src/*.rt` modules (parser, executor, joins, file codec) remain Stage 1 (`--unproved`) + Stage 2a model proofs (`proof-models/`).
+  - Exhaustive verified suite ([`check/src/main.rt`](value-proved/check/src/main.rt), `ensures { result ≡ 0 }`): tests **ALL** 6/6 `fits`, 3/3 `rank`/`of_truth`/`not_truth`/`keeps`, 9/9 `and_truth`, 9/9 `or_truth`, 4/4 `schema_ok`, `truth_int` classes, equality mismatches, and exact `u64::MAX - 1` / `u64::MAX` / `u64::MAX / 27` overflow boundaries.
+  - Zero-`core` `-O3` microbenchmark ([`bench/src/main.rt`](value-proved/bench/src/main.rt), 10M mixed LCG-driven iterations = 80M kernel calls): compiled in **`0.755 s`** (**62 KB** ELF), ran in **`231.74 ms`** (**`23.17 ns/iter`**, **`43.2 M iters/s`**, Docker x86-64 via Rosetta).
+  - Ablation verified (**3/3 caught**): mutating `and_truth`, `fits_rows` (`<=` → `<`), and `schema_ok` (`true`) are each rejected by zero-`core` `rattle theorem` with exact counterexamples.
+  - Scope note: Stage 2b currently proves the 15-function zero-`core` kernel (`value-proved/`); wiring `db_value` into `stack/db-rt/src/*.rt` (parser, executor, joins, file codec) remains future work — those modules stay Stage 1 (`--unproved`) + Stage 2a model proofs (`proof-models/`).
 
 ## Verify AnTT proofs
 
@@ -53,7 +55,8 @@ Note: `proof-models/` checks abstract invariants matching `stack/db` / `stack/db
 ./stack/db-rt/dx.sh prove-2b       # Zero-core Stage 2b check (15 fns, ~10.39 s, warm sidecar)
 ./stack/db-rt/dx.sh verdict        # Zero-core full rattle verdict -> 78 KB ELF (~17.61 s)
 ./stack/db-rt/dx.sh verdict-fresh  # Same with empty /tmp/db_value_zc caches
-./stack/db-rt/dx.sh ablation       # Confirm broken and_truth is rejected by rattle theorem
+./stack/db-rt/dx.sh ablation       # Confirm 3/3 mutations (and_truth/fits_rows/schema_ok) are rejected
+./stack/db-rt/dx.sh bench-2b       # Zero-core -O3 microbenchmark (0.76 s build, 231.7 ms / 10M iters)
 ./stack/db-rt/dx.sh stop           # Stop & remove warm container `rattle-dx`
 ./stack/db-rt/dx.sh build          # Rattle dev build in Docker (~3 s)
 ./stack/db-rt/dx.sh build-o3       # Rattle -O3 build in Docker (~5 s)
