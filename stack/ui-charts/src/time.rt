@@ -4,7 +4,7 @@
 
 #![dialect(Rust)]
 
-use crate::draw::{el, line, mark, num, series, words_at, Plot, Swatch};
+use crate::draw::{el, line, mark, num, series, words_at, write_num, Plot, Swatch};
 use crate::scale::Scale;
 use crate::{Chart, Words};
 use datetime::calendar::{days_in_month, Date};
@@ -35,20 +35,24 @@ impl Chart {
         let mut drawing = axis(&plot, self, words, &ticks, range, step)?;
         for (at, data) in self.series.iter().enumerate() {
             let mut path = String::new();
-            let mut marks = Vec::new();
+            // Reserve slot 0 so the line stays beneath marks without shifting.
+            let mut marks = vec![line("", at)?];
             let mut joined = false;
             for (place, value) in data.values.iter().enumerate() {
                 let time = times.get(place).copied();
                 if let (Some(value), Some(time), Some((first, last))) = (value, time, range) {
                     let (x, y) = (time_x(&plot, time, first, last), plot.y(*value));
-                    path += &format!("{}{} {}", if joined { "L" } else { "M" }, num(x), num(y));
+                    path.push(if joined { 'L' } else { 'M' });
+                    write_num(&mut path, x);
+                    path.push(' ');
+                    write_num(&mut path, y);
                     marks.push(mark(at, x, y)?);
                     joined = true;
                 } else {
                     joined = false;
                 }
             }
-            marks.insert(0, line(&path, at)?);
+            marks[0] = line(&path, at)?;
             drawing.push(series(at, marks)?);
         }
         self.figure("time", drawing, self.legend(Swatch::Line)?, self.table(words)?)

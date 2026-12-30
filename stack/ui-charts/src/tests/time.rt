@@ -70,3 +70,24 @@ fn one_day_shows_hours_not_repeated_dates() {
     let drawn = chart.time_line(&[0, 86_400], &words()).unwrap();
     assert_eq!(texts(&drawn, "label"), ["1970-01-01", "06:00", "12:00", "18:00", "1970-01-02"]);
 }
+
+#[test]
+fn time_line_precedes_marks_inside_series() {
+    let chart = months(&[[Some(1.0), Some(3.0), None, Some(4.0)]]);
+    let drawn = chart.time_line(&[0, 3600, 7200, 10800], &words()).unwrap();
+    let group = super::parts(&drawn, "series");
+    assert_eq!(group.len(), 1);
+    let order: Vec<&str> = group[0]
+        .children()
+        .iter()
+        .map(|child| match child {
+            ui::element::Element::Node(node) => super::attr(node, "data-part").unwrap(),
+            ui::element::Element::Text(_) => "text",
+        })
+        .collect();
+    assert_eq!(order, ["line", "mark", "mark", "mark"]);
+    let ui::element::Element::Node(first) = &group[0].children()[0] else {
+        panic!("expected line node at index 0");
+    };
+    assert_eq!(super::attr(first, "d"), Some("M64 332L250.67 121.33M624 16"));
+}

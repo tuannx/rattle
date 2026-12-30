@@ -50,3 +50,23 @@ fn a_missing_value_leaves_a_gap() {
     let chart = months(&[[Some(1.0), None, Some(10.0), Some(100.0)]]).log_line(&words()).unwrap();
     assert_eq!(attrs(&chart, "line", "d"), ["M134 332M414 174L554 16"]);
 }
+
+#[test]
+fn log_line_precedes_marks_inside_series() {
+    let chart = months(&[[Some(1.0), None, Some(10.0), Some(100.0)]]).log_line(&words()).unwrap();
+    let group = super::parts(&chart, "series");
+    assert_eq!(group.len(), 1);
+    let order: Vec<&str> = group[0]
+        .children()
+        .iter()
+        .map(|child| match child {
+            ui::element::Element::Node(node) => super::attr(node, "data-part").unwrap(),
+            ui::element::Element::Text(_) => "text",
+        })
+        .collect();
+    assert_eq!(order, ["line", "mark", "mark", "mark"]);
+    let ui::element::Element::Node(first) = &group[0].children()[0] else {
+        panic!("expected line node at index 0");
+    };
+    assert_eq!(super::attr(first, "d"), Some("M134 332M414 174L554 16"));
+}

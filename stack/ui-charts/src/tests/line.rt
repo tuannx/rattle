@@ -50,3 +50,23 @@ fn labels_are_left_out_when_there_is_no_room() {
     assert_eq!(texts(&drawn, "label"), ["1", "8", "15", "22", "29"]);
     assert_eq!(attrs(&drawn, "drawing", "viewBox"), ["0 0 400 120"], "at least so high that something shows");
 }
+
+#[test]
+fn line_precedes_marks_inside_series() {
+    let chart = months(&[[Some(1.0), Some(3.0), None, Some(4.0)]]).line(&words()).unwrap();
+    let group = super::parts(&chart, "series");
+    assert_eq!(group.len(), 1);
+    let order: Vec<&str> = group[0]
+        .children()
+        .iter()
+        .map(|child| match child {
+            ui::element::Element::Node(node) => super::attr(node, "data-part").unwrap(),
+            ui::element::Element::Text(_) => "text",
+        })
+        .collect();
+    assert_eq!(order, ["line", "mark", "mark", "mark"]);
+    let ui::element::Element::Node(first) = &group[0].children()[0] else {
+        panic!("expected line node at index 0");
+    };
+    assert_eq!(super::attr(first, "d"), Some("M134 332L274 121.33M554 16"));
+}
