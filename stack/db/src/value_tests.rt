@@ -1,0 +1,186 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Exhaustive tests matching the value-typing, total-order, three-valued logic,
+//! and aggregate invariants modeled beside `stack/db` in `stack/db-proofs`.
+
+use std::cmp::Ordering;
+
+use crate::engine::{self, Output, Tables};
+use crate::parse;
+use crate::value::{Type, Value};
+
+/// Runs `sql` with `params` on tables in memory.
+fn run_with(tables: &mut Tables, sql: &str, params: &[Value]) -> Result<Output, String> {
+    let (statement, wanted) = parse::parse(sql)?;
+    assert_eq!(params.len(), wanted, "{sql}");
+    engine::run(tables, &statement, params)
+}
+
+/// Runs `sql` with no parameters and returns its result rows.
+fn rows(tables: &mut Tables, sql: &str) -> Vec<Vec<Value>> {
+    run_with(tables, sql, &[]).unwrap().rows
+}
+
+/// Formats an `Option<bool>` SQL truth as an SQL literal.
+fn truth_sql(t: Option<bool>) -> &'static str {
+    match t {
+        None => "NULL",
+        Some(false) => "0",
+        Some(true) => "1",
+    }
+}
+
+/// Converts an `Option<bool>` SQL truth to its `Value`.
+fn truth_value(t: Option<bool>) -> Value {
+    match t {
+        None => Value::Null,
+        Some(false) => Value::Int(0),
+        Some(true) => Value::Int(1),
+    }
+}
+
+/// Reference Kleene three-valued NOT.
+fn not_truth(a: Option<bool>) -> Option<bool> {
+    a.map(|b| !b)
+}
+
+/// Reference Kleene three-valued AND (`Some(false)` absorbs `None`).
+fn and_truth(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
+/// Reference Kleene three-valued OR (`Some(true)` absorbs `None`).
+fn or_truth(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
+#[test]
+fn fits_covers_all_six_value_type_pairs() {
+    let cases = [
+        (Value::Null, Type::Integer, true),
+        (Value::Null, Type::Text, true),
+        (Value::Int(0), Type::Integer, true),
+        (Value::Int(0), Type::Text, false),
+        (Value::Text("0".into()), Type::Integer, false),
+        (Value::Text("0".into()), Type::Text, true),
+    ];
+    for (value, ty, expected) in cases {
+        assert_eq!(value.fits(ty), expected, "{value:?} in {ty:?}");
+    }
+}
+
+#[test]
+fn sort_cmp_matches_rank_and_forms_total_order() {
+    let ordered = [
+        Value::Null,
+        Value::Int(i64::MIN),
+        Value::Int(-1),
+        Value::Int(0),
+        Value::Int(1),
+        Value::Int(i64::MAX),
+        Value::Text(String::new()),
+        Value::Text("a".into()),
+        Value::Text("é".into()),
+    ];
+    for (i, a) in ordered.iter().enumerate() {
+        assert_eq!(a.sort_cmp(a), Ordering::Equal);
+        for (j, b) in ordered.iter().enumerate() {
+            let expected = i.cmp(&j);
+            assert_eq!(a.sort_cmp(b), expected, "{a:?} vs {b:?}");
+            assert_eq!(b.sort_cmp(a), expected.reverse(), "{b:?} vs {a:?}");
+            assert_eq!(a.cmp(b), expected, "Ord disagrees with sort_cmp for {a:?} vs {b:?}");
+            for (k, c) in ordered.iter().enumerate() {
+                if i <= j && j <= k {
+                    assert!(a.sort_cmp(c).is_le(), "transitivity failed: {a:?} <= {b:?} <= {c:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn truth_and_of_truth_round_trip() {
+    let cases = [
+        (Value::Null, None),
+        (Value::Int(0), Some(false)),
+        (Value::Int(1), Some(true)),
+        (Value::Int(-1), Some(true)),
+        (Value::Int(i64::MIN), Some(true)),
+        (Value::Int(i64::MAX), Some(true)),
+    ];
+    for (value, expected) in cases {
+        assert_eq!(value.truth().unwrap(), expected, "{value:?}");
+        assert_eq!(Value::of_truth(expected), truth_value(expected));
+        assert_eq!(Value::of_truth(expected).truth().unwrap(), expected);
+    }
+    assert!(Value::Text("1".into()).truth().unwrap_err().contains("not text"));
+    assert!(Value::Text(String::new()).truth().unwrap_err().contains("not text"));
+}
+
+#[test]
+fn kleene_three_valued_logic_matrix_matches_across_all_paths() {
+    let mut t = Tables::new();
+    run_with(&mut t, "CREATE TABLE one (x INTEGER)", &[]).unwrap();
+    run_with(&mut t, "INSERT INTO one VALUES (1)", &[]).unwrap();
+    let truths = [Some(false), None, Some(true)];
+    for a in truths {
+        let expected = not_truth(a);
+        let expr = format!("NOT {}", truth_sql(a));
+        let kept = i64::from(expected == Some(true));
+        assert_eq!(rows(&mut t, &format!("SELECT {expr} FROM one")), vec![vec![truth_value(expected)]], "{expr}");
+        assert_eq!(rows(&mut t, &format!("SELECT count(*) FROM one WHERE {expr}")), vec![vec![Value::Int(kept)]], "WHERE {expr}");
+        assert_eq!(rows(&mut t, &format!("SELECT count(*) FROM one HAVING {expr}")).len(), kept as usize, "HAVING {expr}");
+    }
+    for a in truths {
+        for b in truths {
+            for (op, expected) in [("AND", and_truth(a, b)), ("OR", or_truth(a, b))] {
+                let raw = format!("{} {op} {}", truth_sql(a), truth_sql(b));
+                for (expr, want) in [(raw.clone(), expected), (format!("NOT ({raw})"), not_truth(expected))] {
+                    let kept = i64::from(want == Some(true));
+                    // Plain SELECT projection (`eval`).
+                    assert_eq!(rows(&mut t, &format!("SELECT {expr} FROM one")), vec![vec![truth_value(want)]], "SELECT {expr}");
+                    // Plain SELECT filter (`truth` / `keeps`).
+                    let plain = format!("SELECT x FROM one WHERE {expr}");
+                    assert_eq!(rows(&mut t, &plain).len(), kept as usize, "{plain}");
+                    // Grouped WHERE filter (`truth_bound` / `keeps_bound`).
+                    let grouped_where = format!("SELECT count(*) FROM one WHERE {expr}");
+                    assert_eq!(rows(&mut t, &grouped_where), vec![vec![Value::Int(kept)]], "{grouped_where}");
+                    // Grouped HAVING filter (`truth_bound` over `Scope::Group`).
+                    let grouped_having = format!("SELECT count(*) FROM one HAVING {expr}");
+                    assert_eq!(rows(&mut t, &grouped_having).len(), kept as usize, "{grouped_having}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sum_and_count_match_i128_and_null_rules() {
+    let mut t = Tables::new();
+    run_with(&mut t, "CREATE TABLE n (x INTEGER)", &[]).unwrap();
+    // Empty table: COUNT is 0, SUM is NULL.
+    assert_eq!(rows(&mut t, "SELECT count(*), count(x), sum(x) FROM n"), vec![vec![Value::Int(0), Value::Int(0), Value::Null]]);
+    // NULL-only rows: COUNT(*) counts rows, COUNT(x) skips NULLs, SUM stays NULL.
+    run_with(&mut t, "INSERT INTO n VALUES (NULL), (NULL)", &[]).unwrap();
+    assert_eq!(rows(&mut t, "SELECT count(*), count(x), sum(x) FROM n"), vec![vec![Value::Int(2), Value::Int(0), Value::Null]]);
+    // Intermediate overflow cancels out in `i128` (unlike `stack/db-proofs`'s `u64` single-step model).
+    run_with(&mut t, "DELETE FROM n", &[]).unwrap();
+    run_with(&mut t, "INSERT INTO n VALUES (?), (?), (?)", &[Value::Int(i64::MAX), Value::Int(1), Value::Int(-1)]).unwrap();
+    assert_eq!(rows(&mut t, "SELECT sum(x) FROM n"), vec![vec![Value::Int(i64::MAX)]]);
+    // Final overflow outside `i64` is an error in both positive and negative directions.
+    run_with(&mut t, "DELETE FROM n", &[]).unwrap();
+    run_with(&mut t, "INSERT INTO n VALUES (?), (?)", &[Value::Int(i64::MAX), Value::Int(1)]).unwrap();
+    assert!(run_with(&mut t, "SELECT sum(x) FROM n", &[]).unwrap_err().contains("overflowed"));
+    run_with(&mut t, "DELETE FROM n", &[]).unwrap();
+    run_with(&mut t, "INSERT INTO n VALUES (?), (?)", &[Value::Int(i64::MIN), Value::Int(-1)]).unwrap();
+    assert!(run_with(&mut t, "SELECT sum(x) FROM n", &[]).unwrap_err().contains("overflowed"));
+}

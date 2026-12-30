@@ -89,3 +89,5 @@ mod review_tests;
 mod stress_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod value_tests;
