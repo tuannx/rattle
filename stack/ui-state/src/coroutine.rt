@@ -29,7 +29,7 @@ struct Channel<M> {
     waker: Option<Waker>,
 }
 
-type Writes<T> = RefCell<Vec<(Signal, T)>>;
+type Writes<T> = RefCell<VecDeque<(Signal, T)>>;
 
 /// The task's side of its messages.
 pub struct Inbox<M> {
@@ -125,7 +125,7 @@ impl<T> Writer<T> {
         let Some(writes) = self.writes.upgrade() else {
             return false;
         };
-        writes.borrow_mut().push((signal, value));
+        writes.borrow_mut().push_back((signal, value));
         true
     }
 }
@@ -145,7 +145,7 @@ impl<M: 'static, T: 'static> Coroutine<M, T> {
     /// first `poll`.
     pub fn start<F: Future<Output = ()> + 'static>(body: impl FnOnce(Inbox<M>, Writer<T>) -> F) -> Self {
         let channel = Rc::new(RefCell::new(Channel { queue: VecDeque::new(), waker: None }));
-        let writes = Rc::new(RefCell::new(Vec::new()));
+        let writes = Rc::new(RefCell::new(VecDeque::new()));
         let inbox = Inbox { channel: Rc::clone(&channel) };
         let writer = Writer { writes: Rc::downgrade(&writes) };
         Coroutine { task: Some(Box::pin(body(inbox, writer))), channel, writes }
@@ -186,10 +186,10 @@ impl<M, T> Coroutine<M, T> {
         loop {
             let next = {
                 let mut writes = self.writes.borrow_mut();
-                if writes.is_empty() {
-                    return Ok(applied);
+                match writes.pop_front() {
+                    Some(next) => next,
+                    None => return Ok(applied),
                 }
-                writes.remove(0)
             };
             graph.set(next.0, next.1)?;
             applied += 1;

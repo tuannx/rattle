@@ -159,3 +159,42 @@ fn a_message_wakes_the_task_and_its_writes_wait_for_apply() {
     assert!(task.poll(&mut cx));
     assert_eq!(*seen.borrow(), [1, 2]);
 }
+
+#[test]
+fn apply_preserves_fifo_order_keeps_remaining_writes_on_error_and_drains_large_queue() {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut graph = Reactive::<i64>::new();
+    let target = graph.signal(0);
+    let readonly = graph.memo(|_| 10);
+    let other = graph.signal(0);
+    let mut task: Coroutine<(), i64> = Coroutine::start(move |_inbox, writer| async move {
+        writer.set(target, 1);
+        writer.set(readonly, 2);
+        writer.set(target, 3);
+        writer.set(other, 4);
+    });
+    assert!(task.poll(&mut cx));
+    // Fails on the second write; the first landed and the remaining two stay queued.
+    assert_eq!(task.apply(&mut graph), Err(crate::reactive::Error::ReadOnly(readonly)));
+    assert_eq!(graph.peek(target), Some(&1));
+    assert_eq!(graph.peek(other), Some(&0));
+    assert_eq!(task.apply(&mut graph), Ok(2));
+    assert_eq!(graph.peek(target), Some(&3));
+    assert_eq!(graph.peek(other), Some(&4));
+    assert_eq!(task.apply(&mut graph), Ok(0));
+
+    // Confirm a large queue drains cleanly in FIFO order without shifting elements.
+    let count: usize = 10_000;
+    let sigs: Vec<_> = (0..count).map(|_| graph.signal(0)).collect();
+    let expected = sigs.clone();
+    let mut bulk: Coroutine<(), i64> = Coroutine::start(move |_inbox, writer| async move {
+        for (i, sig) in sigs.into_iter().enumerate() {
+            assert!(writer.set(sig, i as i64 + 1));
+        }
+    });
+    assert!(bulk.poll(&mut cx));
+    assert_eq!(bulk.apply(&mut graph), Ok(count));
+    for (i, sig) in expected.iter().enumerate() {
+        assert_eq!(graph.peek(*sig), Some(&(i as i64 + 1)));
+    }
+}
