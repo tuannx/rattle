@@ -18,6 +18,7 @@ the index, by name (`cargo rattle add http`, rfcs/0157-packages.md, step 5).
   cargo rattle clean            remove target/
   cargo rattle doctor           say whether a build can start here, and what is missing
   cargo rattle watch            check again after each change (-x "test": another command)
+  cargo rattle strength [PATH]  mutate .rt copies in a temp dir and report surviving mutants
   cargo rattle pack [FOLDER]    make NAME-VERSION.zip from a folder; print its sha256
   cargo rattle add URL          download an archive, check its sha256, read the
                                 manifest inside, and write the dependency entry
@@ -8738,6 +8739,499 @@ def cmd_watch(args):
         sys.exit(_BUILD_INTERRUPTED)
 
 
+# --- strength ----------------------------------------------------------------
+
+_STRENGTH_DEFAULT_TIMEOUT = 120
+_STRENGTH_CONTRACT_KEYWORDS = {"requires", "ensures", "invariant", "decreases"}
+_STRENGTH_SKIP_DIRS = {".git", "tests", "benches", "bazel-bin", "bazel-out", "bazel-testlogs"}
+_STRENGTH_MULTICHAR_SKIP = ("<<=", ">>=", "..=", "<<", ">>", "->", "=>", "+=", "-=", "::", "..")
+_STRENGTH_TWO_CHAR = {"<=": "<", ">=": ">", "==": "!=", "!=": "==", "&&": "||", "||": "&&"}
+_STRENGTH_ONE_CHAR = {"<": "<=", ">": ">=", "+": "-", "-": "+"}
+_STRENGTH_WORDS = {"true": "false", "false": "true"}
+_STRENGTH_ERROR_RE = re.compile(
+    r"^\s*(?:"
+    r"error\[E\d+\]"
+    r"|(?:error|fatal):\s+(?:expected|cannot find|mismatched types|unexpected token|"
+    r"could not compile|aborting due to|unresolved import|no method named|"
+    r"unknown start of token|syntax|compilation failed|failed to build|"
+    r"Build did NOT complete successfully)"
+    r"|(?:syntax|parse|type|compile)\s*error\s*[:\[]"
+    r"|Build did NOT complete successfully\b"
+    r"|BUILD FAILED\b"
+    r"|compilation failed\b"
+    r"|failed to build\b"
+    r")",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _strength_skip_raw_string(text, i):
+    """If `text[i:]` starts a raw string (`r"..."`, `r#"..."#`, `br"..."`), return its end offset, else None."""
+    n = len(text)
+    if i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_"):
+        return None
+    j = i
+    if text[j:j + 2] == "br":
+        j += 2
+    elif text[j] == "r":
+        j += 1
+    else:
+        return None
+    hashes = 0
+    while j < n and text[j] == "#":
+        hashes += 1
+        j += 1
+    if j >= n or text[j] != '"':
+        return None
+    closer = '"' + ("#" * hashes)
+    end = text.find(closer, j + 1)
+    return n if end == -1 else end + len(closer)
+
+
+def _strength_skip_quoted(text, i):
+    """Advance past a double-quoted string literal starting at `text[i]`; return the end offset."""
+    n = len(text)
+    j = i + 1
+    while j < n:
+        ch = text[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if ch == '"':
+            return j + 1
+        j += 1
+    return n
+
+
+def _strength_skip_char(text, i):
+    """If `text[i:]` is a char literal (not a lifetime), return its end offset, else None."""
+    n = len(text)
+    if text[i] != "'" or i + 1 >= n or text[i + 1] == "\n":
+        return None
+    if text[i + 1] == "\\":
+        end = text.find("'", i + 2, min(n, i + 14))
+        if end != -1 and "\n" not in text[i + 2:end]:
+            return end + 1
+        return None
+    if i + 2 < n and text[i + 2] == "'":
+        return i + 3
+    return None
+
+
+def _strength_skip_block_comment(text, i):
+    """Advance past a possibly nested `/* ... */` block comment starting at `text[i]`."""
+    n = len(text)
+    depth = 1
+    j = i + 2
+    while j < n and depth > 0:
+        if text[j:j + 2] == "/*":
+            depth += 1
+            j += 2
+        elif text[j:j + 2] == "*/":
+            depth -= 1
+            j += 2
+        else:
+            j += 1
+    return j
+
+
+def strength_mutants(rel_path, text):
+    """Return deterministic single-site mutations for a Rattle source file.
+
+    Each entry is a dict with `file`, `line`, `start`, `end`, `before`, and `after`.
+    Comments, string/char literals, attributes (`#[...]`, `#![...]`), and contract
+    blocks (`requires`, `ensures`, `invariant`, `decreases` followed by `{ ... }`)
+    are left untouched. Single-character `<`, `>`, `+`, and `-` require whitespace
+    on both sides so generics and unary operators are not mangled.
+    """
+    mutants = []
+    n = len(text)
+    i = 0
+    line = 1
+    attr_depth = 0
+    contract_depth = 0
+
+    def advance(new_i):
+        nonlocal i, line
+        line += text.count("\n", i, new_i)
+        i = new_i
+
+    while i < n:
+        ch = text[i]
+        if text[i:i + 2] == "//":
+            end = text.find("\n", i + 2)
+            advance(n if end == -1 else end)
+            continue
+        if text[i:i + 2] == "/*":
+            advance(_strength_skip_block_comment(text, i))
+            continue
+        raw_end = _strength_skip_raw_string(text, i)
+        if raw_end is not None:
+            advance(raw_end)
+            continue
+        if ch == '"':
+            advance(_strength_skip_quoted(text, i))
+            continue
+        char_end = _strength_skip_char(text, i)
+        if char_end is not None:
+            advance(char_end)
+            continue
+        if attr_depth > 0:
+            if ch == "[":
+                attr_depth += 1
+            elif ch == "]":
+                attr_depth -= 1
+            advance(i + 1)
+            continue
+        if text[i:i + 2] == "#[" or text[i:i + 3] == "#![":
+            attr_depth = 1
+            advance(i + (2 if text[i:i + 2] == "#[" else 3))
+            continue
+        if contract_depth > 0:
+            if ch == "{":
+                contract_depth += 1
+            elif ch == "}":
+                contract_depth -= 1
+            advance(i + 1)
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            word = text[i:j]
+            if word in _STRENGTH_CONTRACT_KEYWORDS:
+                k = j
+                while k < n and text[k].isspace():
+                    k += 1
+                if k < n and text[k] == "{":
+                    contract_depth = 1
+                    advance(k + 1)
+                    continue
+            elif word in _STRENGTH_WORDS and not (i >= 2 and text[i - 2:i] == "r#"):
+                mutants.append({
+                    "file": rel_path,
+                    "line": line,
+                    "start": i,
+                    "end": j,
+                    "before": word,
+                    "after": _STRENGTH_WORDS[word],
+                })
+            advance(j)
+            continue
+        skipped = False
+        for token in _STRENGTH_MULTICHAR_SKIP:
+            if text.startswith(token, i):
+                advance(i + len(token))
+                skipped = True
+                break
+        if skipped:
+            continue
+        two = text[i:i + 2]
+        if two in _STRENGTH_TWO_CHAR:
+            prev_ch = text[i - 1] if i > 0 else ""
+            next_ch = text[i + 2] if i + 2 < n else ""
+            bad_neighbor = (
+                (two == "<=" and (prev_ch == "<" or next_ch == "="))
+                or (two == ">=" and (prev_ch == ">" or next_ch == "="))
+                or (two in ("==", "!=") and (prev_ch in ("=", "!") or next_ch == "="))
+                or (two == "&&" and (prev_ch == "&" or next_ch in ("&", "=")))
+                or (two == "||" and (prev_ch == "|" or next_ch in ("|", "=")))
+            )
+            if not bad_neighbor:
+                mutants.append({
+                    "file": rel_path,
+                    "line": line,
+                    "start": i,
+                    "end": i + 2,
+                    "before": two,
+                    "after": _STRENGTH_TWO_CHAR[two],
+                })
+            advance(i + 2)
+            continue
+        if (
+            ch in _STRENGTH_ONE_CHAR
+            and i > 0
+            and i + 1 < n
+            and text[i - 1] in " \t"
+            and text[i + 1] in " \t"
+        ):
+            mutants.append({
+                "file": rel_path,
+                "line": line,
+                "start": i,
+                "end": i + 1,
+                "before": ch,
+                "after": _STRENGTH_ONE_CHAR[ch],
+            })
+        advance(i + 1)
+    return mutants
+
+
+def _strength_project_root(folder):
+    """Return the package or Bazel module root containing `folder`, else `folder`."""
+    return package_root(folder) or bazel_module_root(folder) or folder
+
+
+def _strength_is_skipped_dir(name, parent, root):
+    """Whether directory `name` inside `parent` is omitted when copying `root`."""
+    if name in (".git", "bazel-bin", "bazel-out", "bazel-testlogs"):
+        return True
+    return name == "target" and (parent == root or (parent / MANIFEST).is_file())
+
+
+def _strength_check_lexical_path(raw, lex_root, target_arg):
+    """Refuse symlinked targets/ancestors at or below `lex_root` and paths inside skipped dirs."""
+    if is_link(str(raw)):
+        die("refused symbolic link: %s" % target_arg)
+    if is_link(str(lex_root)):
+        die("refused symbolic link: %s" % target_arg)
+    cur = lex_root
+    rel = raw.relative_to(lex_root)
+    for part in rel.parts[:-1] if raw.is_file() else rel.parts:
+        nxt = cur / part
+        if is_link(str(nxt)):
+            die("refused symbolic link: %s" % target_arg)
+        if _strength_is_skipped_dir(part, cur, lex_root):
+            die("refused path inside skipped directory %s: %s" % (part, target_arg))
+        cur = nxt
+
+
+def _strength_files(target_arg):
+    """Resolve `target_arg` into `(root, [rt_paths])`, refusing missing paths, links, skipped dirs, and empty targets."""
+    raw = Path(os.path.abspath(target_arg))
+    if not os.path.lexists(raw):
+        die("no such file or folder: %s" % target_arg)
+    if is_link(str(raw)):
+        die("refused symbolic link: %s" % target_arg)
+    start = raw.parent if raw.is_file() else raw
+    lex_root = _strength_project_root(start)
+    _strength_check_lexical_path(raw, lex_root, target_arg)
+    root = lex_root.resolve()
+    target = raw.resolve()
+    if target.is_file():
+        if target.suffix != ".rt":
+            die("expected a .rt file or folder: %s" % target_arg)
+        return root, [target]
+    if not target.is_dir():
+        die("expected a .rt file or folder: %s" % target_arg)
+    found = []
+    for folder, folders, files in os.walk(target, followlinks=False):
+        cur = Path(folder)
+        folders[:] = sorted(
+            name for name in folders
+            if not name.startswith(".")
+            and name not in _STRENGTH_SKIP_DIRS
+            and not _strength_is_skipped_dir(name, cur, root)
+            and not is_link(os.path.join(folder, name))
+        )
+        for name in sorted(files):
+            if not name.endswith(".rt") or name.startswith("."):
+                continue
+            path = os.path.join(folder, name)
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                found.append(Path(path).resolve())
+    if not found:
+        die("no .rt files found under %s" % target_arg)
+    found.sort(key=lambda p: p.relative_to(root).as_posix())
+    return root, found
+
+
+def _strength_copy_tree(src, dst):
+    """Copy regular project files from `src` to `dst` without following symbolic links."""
+    for folder, folders, files in os.walk(src, followlinks=False):
+        cur = Path(folder)
+        rel = cur.relative_to(src)
+        out_dir = dst if str(rel) == "." else dst / rel
+        out_dir.mkdir(parents=True, exist_ok=True)
+        folders[:] = sorted(
+            name for name in folders
+            if not _strength_is_skipped_dir(name, cur, src)
+            and not is_link(os.path.join(folder, name))
+        )
+        for name in sorted(files):
+            path = os.path.join(folder, name)
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                shutil.copy2(path, out_dir / name, follow_symlinks=False)
+
+
+def _strength_command(option, root):
+    """Resolve the test or proof command as `(exec_argv, display_words)` without using a shell."""
+    if option is not None:
+        try:
+            words = shlex.split(option)
+        except ValueError as e:
+            die("--command %s cannot be read: %s" % (q(option), e))
+        if not words:
+            die("--command needs a command")
+    elif (root / "MODULE.bazel").is_file():
+        words = ["bazel", "test", "//..."]
+    else:
+        words = ["rattle", "theorem"]
+    head = words[0]
+    if os.path.dirname(head):
+        exe = os.path.abspath(head)
+        if not os.path.isfile(exe) or (not IS_WINDOWS and not os.access(exe, os.X_OK)):
+            die("runner not found or not executable: %s" % head)
+    else:
+        exe = program_on_path(head)
+        if exe is None:
+            die("%s is not on PATH; pass --command to name a test or proof runner" % head)
+    return [exe] + words[1:], words
+
+
+def _strength_run(command, cwd, timeout):
+    """Run `command` in `cwd` with `timeout`; return `(returncode, stdout, stderr, timed_out, os_error)`."""
+    try:
+        done = subprocess.run(
+            command,
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+        return done.returncode, done.stdout or "", done.stderr or "", False, None
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        err = e.stderr.decode("utf-8", "replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+        return None, out, err, True, None
+    except OSError as e:
+        return None, "", "", False, str(e)
+
+
+def _strength_classify(exec_argv, returncode, stdout, stderr, timed_out=False, os_error=None):
+    """Classify one mutant run as `survived`, `killed`, or `errored`.
+
+    Build/syntax errors, timeouts, and runner failures are classified as `errored`
+    and are never counted as killed. For Bazel commands, exit status 3 means a
+    test failed (`killed`), while any other non-zero status is `errored`.
+    """
+    if timed_out:
+        return "errored", "timeout"
+    if os_error is not None:
+        return "errored", os_error
+    if returncode == 0:
+        return "survived", None
+    base = os.path.basename(exec_argv[0]).lower()
+    if base.endswith(".exe"):
+        base = base[:-4]
+    if base == "bazel":
+        return ("killed", None) if returncode == 3 else ("errored", "bazel exit %d" % returncode)
+    combined = (stdout or "") + "\n" + (stderr or "")
+    if _STRENGTH_ERROR_RE.search(combined):
+        return "errored", "build or syntax error"
+    return "killed", None
+
+
+def cmd_strength(args):
+    """Mutate copies of `.rt` files in a temporary directory and report surviving mutants."""
+    _safe_streams()
+    if args.max_mutants is not None and args.max_mutants < 1:
+        die("--max-mutants must be at least 1")
+    if args.timeout <= 0:
+        die("--timeout must be greater than 0")
+    root, files = _strength_files(args.path)
+    exec_argv, display_words = _strength_command(args.command, root)
+    display_cmd = shlex.join(display_words)
+    originals = {}
+    mutants = []
+    for path in files:
+        rel = path.relative_to(root).as_posix()
+        raw_bytes = path.read_bytes()
+        try:
+            text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError as e:
+            die("%s is not valid UTF-8: %s" % (rel, e))
+        originals[rel] = raw_bytes
+        mutants.extend(strength_mutants(rel, text))
+    if not mutants:
+        die("no mutation sites found in %s" % args.path)
+    mutants_found = len(mutants)
+    if args.max_mutants is not None:
+        mutants = mutants[:args.max_mutants]
+    killed = survived = errored = 0
+    survived_mutants = []
+    with tempfile.TemporaryDirectory(prefix="cargo-rattle-strength-") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        _strength_copy_tree(root, tmp_root)
+        rc, out, err, timed_out, os_error = _strength_run(exec_argv, tmp_root, args.timeout)
+        if timed_out or os_error is not None or rc != 0:
+            why = "timed out" if timed_out else os_error if os_error is not None else exit_text(rc)
+            detail = ((err or out).strip().splitlines() or [""])[-1]
+            die("baseline command failed (%s)%s; fix the baseline before running strength"
+                % (why, ": " + detail if detail else ""))
+        for mutant in mutants:
+            rel = mutant["file"]
+            target_file = tmp_root / rel
+            original_bytes = originals[rel]
+            original_text = original_bytes.decode("utf-8")
+            mutated_text = (
+                original_text[:mutant["start"]]
+                + mutant["after"]
+                + original_text[mutant["end"]:]
+            )
+            try:
+                target_file.write_bytes(mutated_text.encode("utf-8"))
+                rc, out, err, timed_out, os_error = _strength_run(exec_argv, tmp_root, args.timeout)
+            finally:
+                target_file.write_bytes(original_bytes)
+            verdict, _ = _strength_classify(exec_argv, rc, out, err, timed_out, os_error)
+            if verdict == "killed":
+                killed += 1
+            elif verdict == "survived":
+                survived += 1
+                survived_mutants.append({
+                    "file": rel,
+                    "line": mutant["line"],
+                    "before": mutant["before"],
+                    "after": mutant["after"],
+                    "repro_hint": "replace %r with %r at %s:%d and run: %s"
+                    % (mutant["before"], mutant["after"], rel, mutant["line"], display_cmd),
+                })
+            else:
+                errored += 1
+    total = killed + survived + errored
+    valid = killed + survived
+    score_pct = round(100.0 * killed / valid, 1) if valid > 0 else None
+    report = {
+        "command": display_cmd,
+        "mutants_found": mutants_found,
+        "total": total,
+        "killed": killed,
+        "survived": survived,
+        "errored": errored,
+        "score_pct": score_pct,
+        "survived_mutants": survived_mutants,
+    }
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        score_text = "n/a" if score_pct is None else "%.1f%%" % score_pct
+        print(
+            "Strength: %d killed, %d survived, %d errored of %d "
+            "(score: %s; errored mutants are not counted as killed)"
+            % (killed, survived, errored, total, score_text)
+        )
+        if survived_mutants:
+            print("Survived:")
+            for item in survived_mutants:
+                print("  %s:%d  %s -> %s  (%s)"
+                      % (item["file"], item["line"], item["before"], item["after"], item["repro_hint"]))
+    if survived > 0 or valid == 0:
+        sys.exit(1)
+
+
 # --- new and init ----------------------------------------------------------
 
 MAIN_RT = """\
@@ -9659,6 +10153,25 @@ def main():
                    help="the command to run in place of check, like \"test parser\". Give it again for a "
                         "second one, which runs when the first succeeds")
     p.set_defaults(fn=cmd_watch)
+
+    p = sub.add_parser(
+        "strength", help="mutate .rt copies in a temp dir and report surviving mutants",
+        description="Copy the project into a temporary folder (never modifying the source tree), "
+                    "verify that the baseline command passes, apply one mutation at a time to .rt "
+                    "files, and report killed, survived, and errored mutants. Build or syntax errors "
+                    "and timeouts count as errored, never as killed. Exits 1 if any mutant survives "
+                    "or if no valid mutant ran.")
+    p.add_argument("path", nargs="?", default=".", metavar="PATH",
+                   help="a .rt file or folder to mutate (default: .)")
+    p.add_argument("--command", metavar="CMD",
+                   help="test or proof command to run (default: `bazel test //...` if MODULE.bazel "
+                        "exists, else `rattle theorem`)")
+    p.add_argument("--max-mutants", type=int, metavar="N",
+                   help="run at most the first N deterministic mutants")
+    p.add_argument("--timeout", type=int, default=_STRENGTH_DEFAULT_TIMEOUT, metavar="SECS",
+                   help="seconds allowed per runner invocation (default: %d)" % _STRENGTH_DEFAULT_TIMEOUT)
+    p.add_argument("--json", action="store_true", help="print the report as JSON")
+    p.set_defaults(fn=cmd_strength)
 
     p = sub.add_parser(
         "toolchain", help="install, link, list and choose compilers, as rustup does",

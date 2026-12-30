@@ -19,6 +19,7 @@ The outputs below are real, with long paths and hashes shortened. They come from
 | Use your own index, or short names for commands | [`.rattle/config.toml`](README.md#settings) | Python |
 | See what a build needs and what is missing | `doctor` | Python |
 | Check again after each change | `watch` | What the command needs that it runs |
+| Check tests and contracts with single-site mutations | `strength` | Python, and Bazel, `rattle`, or `--command` |
 | Run tests | `test` | Bazel (`--doc`: a compiler) |
 | Time programs | `bench` | A compiler |
 | Install a program | `install --path DIR`, `uninstall` | Bazel |

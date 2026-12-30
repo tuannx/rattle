@@ -1153,6 +1153,28 @@ run starts another. It looks at the files twice a second. It passes over `target
 and links, so a dependency outside the workspace is not watched. A command that writes files elsewhere in
 the project starts itself again.
 
+## Strength
+
+```console
+$ cargo rattle strength [PATH] [--command CMD] [--max-mutants N] [--timeout SECS] [--json]
+```
+
+`strength` copies the project to a temporary folder (never modifying your checkout or following
+symbolic links), runs the baseline command once and stops if it fails, then applies deterministic
+single-site mutations to `.rt` files one at a time: `<`/`<=`, `>`/`>=`, `==`/`!=`, `+`/`-`,
+`&&`/`||`, and `true`/`false`. Comments, string and character literals, attributes, and
+`requires`/`ensures`/`invariant`/`decreases` blocks are left alone, and single-character `<`, `>`,
+`+`, and `-` require whitespace on both sides so generics and unary operators are skipped.
+
+Build/syntax errors, timeouts, and runner errors are reported as `errored` and are never counted
+as killed. `score_pct` is `killed / (killed + survived)` (or `null` when no valid mutant ran).
+With `--command` omitted, it runs `bazel test //...` when `MODULE.bazel` is present, else
+`rattle theorem`. `--json` prints `command`, `mutants_found`, `total`, `killed`, `survived`,
+`errored`, `score_pct`, and `survived_mutants` (`file`, `line`, `before`, `after`, `repro_hint`).
+The exit status is 1 when a mutant survives or when no valid mutant ran. Note that a zero-arg
+closure `||` or a `match` literal arm mutated into a duplicate branch becomes a build error and
+is counted as `errored`.
+
 ## Coverage
 
 ```console
