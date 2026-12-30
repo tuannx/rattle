@@ -601,3 +601,17 @@ fn deep_values_are_refused_when_the_schema_is_read() {
     let doc = Value::Object(vec![("const".to_string(), deep)].into());
     assert_eq!(Schema::read(&doc).unwrap_err().why, "value nested too deep");
 }
+
+#[test]
+fn large_required_array_detects_late_duplicate() {
+    let mut unique = Vec::new();
+    for i in 0..2_000 {
+        unique.push(Value::String(format!("k{i}")));
+    }
+    let doc = Value::Object(vec![("required".to_string(), Value::Array(unique.clone()))].into());
+    assert!(Schema::read(&doc).is_ok());
+
+    unique.push(Value::String("k0".to_string()));
+    let dup = Value::Object(vec![("required".to_string(), Value::Array(unique))].into());
+    assert_eq!(Schema::read(&dup).unwrap_err().why, "required lists a property twice");
+}
