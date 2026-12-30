@@ -14,6 +14,7 @@
 """
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -22,6 +23,10 @@ from pathlib import Path
 import subjects
 
 ROOT = Path(__file__).resolve().parents[2]
+# In Python 3.12 re.IGNORECASE, these are the only ASCII characters (0..127)
+# that also match non-ASCII code points: I/i <-> U+0130/U+0131, K/k <-> U+212A,
+# S/s <-> U+017F. Every other ASCII character matches only ASCII in IGNORECASE.
+_NON_ASCII_FOLD = frozenset("iks")
 
 
 def entries(text, key):
@@ -76,6 +81,81 @@ def rfc_errors(root, files):
     return errors
 
 
+def _safe_anchor(name):
+    """Longest ASCII substring of `name` with no newline, NUL, or non-ASCII IGNORECASE fold.
+
+    Returns None when no substring of length >= 3 exists, so callers fall back
+    to exact Python regex matching.
+    """
+    if not name or any(ch in name for ch in "\r\n\x00"):
+        return None
+    best, current = "", []
+    for ch in name:
+        if ord(ch) < 128 and ch.lower() not in _NON_ASCII_FOLD:
+            current.append(ch)
+        else:
+            if len(current) > len(best):
+                best = "".join(current)
+            current = []
+    if len(current) > len(best):
+        best = "".join(current)
+    return best if len(best) >= 3 else None
+
+
+def _content_candidates(root, files, anchors):
+    """Superset of tracked `files` whose content may match any anchor, or None to scan all.
+
+    `git grep` searches symlink target text instead of following symlinks, so
+    mode-120000 index entries, unmerged entries, and unstaged typechanges are
+    added unconditionally and verified through Python file reads.
+    """
+    if not (root / ".git").exists():
+        return None
+    env = {**os.environ, "LC_ALL": "C"}
+    try:
+        listed = subprocess.run(["git", "-C", str(root), "ls-files", "-s", "-z"], capture_output=True, env=env)
+        if listed.returncode != 0:
+            return None
+        tracked_paths, extra = set(), set()
+        for row in listed.stdout.split(b"\0"):
+            if not row:
+                continue
+            meta, path_b = row.split(b"\t", 1)
+            mode, _, stage = meta.split(b" ")
+            path = path_b.decode("utf-8", "surrogateescape")
+            tracked_paths.add(path)
+            if mode == b"120000" or stage != b"0":
+                extra.add(path)
+        if not all(path in tracked_paths for path in files):
+            return None
+        changed = subprocess.run(["git", "-C", str(root), "diff", "--name-only", "--diff-filter=T", "-z"],
+                                 capture_output=True, env=env)
+        if changed.returncode != 0:
+            return None
+        extra.update(p for p in changed.stdout.decode("utf-8", "surrogateescape").split("\0") if p)
+        cmd = ["git", "-C", str(root), "grep", "--no-textconv", "--no-color", "--full-name", "-a", "-i", "-z", "-l", "-F"]
+        for anchor in anchors:
+            cmd += ["-e", anchor]
+        cmd.append("--")
+        grepped = subprocess.run(cmd, capture_output=True, env=env)
+        if grepped.returncode not in (0, 1):
+            return None
+    except OSError:
+        return None
+    hits = {p for p in grepped.stdout.decode("utf-8", "surrogateescape").split("\0") if p}
+    return hits | extra
+
+
+def _has_anchor(full_path, anchors_b):
+    """True when the file bytes (ASCII-lowercased) contain any safe anchor."""
+    try:
+        with open(full_path, "rb") as f:
+            raw = f.read().lower()
+    except (FileNotFoundError, IsADirectoryError):
+        return False
+    return any(anchor in raw for anchor in anchors_b)
+
+
 def check(root, files):
     text = (root / "NAMING.yaml").read_text(encoding="utf-8")
     words = {entry["word"] for entry in entries(text, "words")}
@@ -90,16 +170,26 @@ def check(root, files):
     rules = [(re.compile(re.escape(entry["name"]), re.IGNORECASE), set(entry["kept_only_in"]))
              for entry in retired]
     matches = [[] for _ in rules]
-    # One search of each file for any of the names, and the search for each name only in a file that has one: the
-    # tree has tens of thousands of files, and nearly all of them have none.
+    # Prefilter contents with fixed-string ASCII anchors that cannot fold to non-ASCII under
+    # Python's re.IGNORECASE, then verify candidate files with exact UTF-8 decoding and regexes.
     any_name = re.compile("|".join(re.escape(entry["name"]) for entry in retired), re.IGNORECASE)
+    raw_anchors = [_safe_anchor(entry["name"]) for entry in retired]
+    anchors = raw_anchors if all(raw_anchors) else None
+    anchors_b = [a.lower().encode("ascii") for a in anchors] if anchors else None
+    candidates = _content_candidates(root, files, anchors) if anchors else None
+    root_str = str(root)
     for path in files:
         if path == "NAMING.yaml" or all(path in kept for _, kept in rules):
             continue
-        try:
-            body = (root / path).read_text(encoding="utf-8")
-        except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
+        if candidates is not None and path not in candidates:
             body = ""
+        elif anchors_b is not None and not _has_anchor(os.path.join(root_str, path), anchors_b):
+            body = ""
+        else:
+            try:
+                body = (root / path).read_text(encoding="utf-8")
+            except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
+                body = ""
         if not (any_name.search(path) or any_name.search(body)):
             continue
         for (pattern, kept), found in zip(rules, matches):

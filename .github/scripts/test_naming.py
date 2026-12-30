@@ -1,6 +1,8 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -79,6 +81,70 @@ class Naming(unittest.TestCase):
         self.assertEqual(naming.check(root, files), [
             "docs/demo-tool.md: uses the retired name 'old-tool'; use new tool (NAMING.yaml)",
             "docs/a.md: uses the retired name 'demo-tool'; use new demo (NAMING.yaml)",
+        ])
+
+    def test_git_prefilter_matches_unicode_folds_symlinks_nul_and_invalid_utf8(self):
+        retired = (
+            ("buzztail", "new-a", "rfcs/old.md"),
+            ("sample-pkg", "new-b", "rfcs/old.md"),
+            ("bundles.example.org", "new-c", "rfcs/old.md"),
+            ("-legacy-pkg", "new-d", "rfcs/old.md"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gone = "".join("  - " + json.dumps({"name": n, "instead": u, "kept_only_in": [k]}) + "\n"
+                           for n, u, k in retired)
+            (root / "NAMING.yaml").write_text(
+                f"schema: naming-v1\nwords:\n  - {json.dumps({'word': 'docs', 'meaning': 'x'})}\nretired:\n{gone}",
+                encoding="utf-8",
+            )
+            (root / "clean.txt").write_text("plain text\n", encoding="utf-8")
+            (root / "target.txt").write_text("BUZZTAIL here\n", encoding="utf-8")
+            (root / "nul.txt").write_bytes(b"head\x00buzztail\n")
+            (root / "bad_utf8.txt").write_bytes(b"buzztail\xff\n")
+            (root / "tr_upper.txt").write_text("buzzta\u0130l\n", encoding="utf-8")
+            (root / "tr_lower.txt").write_text("buzzta\u0131l\n", encoding="utf-8")
+            (root / "kelvin.txt").write_text("sample-p\u212ag\n", encoding="utf-8")
+            (root / "longs.txt").write_text("bundle\u017f.example.org\n", encoding="utf-8")
+            (root / "dash.txt").write_text("uses -LEGACY-PKG\n", encoding="utf-8")
+            (root / "missing.txt").write_text("buzztail\n", encoding="utf-8")
+            (root / "typechanged.txt").write_text("clean\n", encoding="utf-8")
+            (root / "buzztail-name.txt").write_text("clean\n", encoding="utf-8")
+            os.symlink("target.txt", root / "sym.txt")
+            os.symlink("does-not-exist.txt", root / "dangling.txt")
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-qm", "init"], check=True)
+            (root / "missing.txt").unlink()
+            (root / "typechanged.txt").unlink()
+            os.symlink("target.txt", root / "typechanged.txt")
+            (root / "untracked.txt").write_text("buzztail\n", encoding="utf-8")
+            tracked_files = naming.tracked(root)
+            self.assertEqual(naming.check(root, tracked_files), [
+                "buzztail-name.txt: uses the retired name 'buzztail'; use new-a (NAMING.yaml)",
+                "nul.txt: uses the retired name 'buzztail'; use new-a (NAMING.yaml)",
+                "sym.txt: uses the retired name 'buzztail'; use new-a (NAMING.yaml)",
+                "target.txt: uses the retired name 'buzztail'; use new-a (NAMING.yaml)",
+                "tr_lower.txt: uses the retired name 'buzztail'; use new-a (NAMING.yaml)",
+                "tr_upper.txt: uses the retired name 'buzztail'; use new-a (NAMING.yaml)",
+                "typechanged.txt: uses the retired name 'buzztail'; use new-a (NAMING.yaml)",
+                "kelvin.txt: uses the retired name 'sample-pkg'; use new-b (NAMING.yaml)",
+                "longs.txt: uses the retired name 'bundles.example.org'; use new-c (NAMING.yaml)",
+                "dash.txt: uses the retired name '-legacy-pkg'; use new-d (NAMING.yaml)",
+            ])
+            # Untracked file passed explicitly to check() must bypass the git-grep fast path.
+            self.assertEqual(naming.check(root, ["NAMING.yaml", "untracked.txt"]), [
+                "untracked.txt: uses the retired name 'buzztail'; use new-a (NAMING.yaml)",
+            ])
+
+    def test_fold_only_retired_name_uses_exact_fallback(self):
+        root, files = tree({"docs/a.md": "k\u0130\u017fs", "docs/b.md": "\u212aiss"},
+                           retired=(("kiss", "plain", "rfcs/old.md"),))
+        self.assertEqual(naming.check(root, files), [
+            "docs/a.md: uses the retired name 'kiss'; use plain (NAMING.yaml)",
+            "docs/b.md: uses the retired name 'kiss'; use plain (NAMING.yaml)",
         ])
 
 
