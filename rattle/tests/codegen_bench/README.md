@@ -16,23 +16,23 @@ PACKAGE is a folder with `rattle`, the compiler, and `std/`, the built library.
 
 ```sh
 python3 -B rattle/tests/codegen_bench/bench.py PACKAGE --compiler COMMIT --save new.json
-python3 -B rattle/tests/codegen_bench/bench.py PACKAGE --baseline old.json
+python3 -B rattle/tests/codegen_bench/bench.py PACKAGE --baseline old.json [--perf]
 ```
 
-Name workloads at the end to run only those. Pass `--target` if the compiler's default is another system. The exit status is 0 if nothing is slower, 1 if a workload is, and 2 if there is no measurement.
+Name workloads at the end to run only those. Pass `--target` if the compiler's default is another system. Pass `--perf` to collect optional `perf stat` user counters (`instructions:u`, `branches:u`, `branch-misses:u`) in a separate pass after wall timing; when `perf` is missing or blocked, it prints `[SKIP]` and omits those fields instead of writing zeros. The exit status is 0 if nothing is slower, 1 if a workload is, and 2 if there is no measurement.
 
 ## How a sample is taken
 
 - Each sample is a process of its own. It runs the work once to warm up, then once under the clock.
 - Each round runs every workload once, in a new order. The first round is thrown away, and 25 count.
 - Every sample's checksum has to be right, so a wrong program is never timed as a fast one.
-- The result is the median and the middle half of the samples, in nanoseconds per operation.
+- The result records the median, middle half, min, p95, and coefficient of variation (`cv_pct`) in nanoseconds per operation, plus `source_sha256`, binary size (`size_bytes`, optional `.text` via `size`), and per-sample peak RSS (`max_rss_kb` via `os.wait4` on Unix).
 
 ## When it is slower
 
 A workload is slower if its median grew by more than the threshold (10%) and the middle halves of the two results are apart. A median that moved while the halves overlap is inconclusive: run it again with more `--samples`.
 
-Results are compared only if the processor, the system and the flags are the same. Otherwise the table says that nothing is compared, and the exit status is 0.
+Results are compared only if the processor, the system and the flags are the same. Otherwise the table says that nothing is compared, and the exit status is 0. If a baseline records `source_sha256` and the workload source file changed, that workload is marked `workload changed, not compared` instead of being scored against the old file. Legacy format-1 baselines without the extra fields still load and compare normally.
 
 ## The baseline
 

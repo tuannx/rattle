@@ -62,11 +62,46 @@ class HarnessTests(unittest.TestCase):
         self.bench(plan, "--save", str(self.saved), "--compiler", "one")
         saved = json.loads(self.saved.read_text())
         self.assertEqual(list(saved["workloads"]), list(bench.WORKLOADS))
-        self.assertEqual(saved["workloads"]["router"], {"median": 100.0, "low": 100.0, "high": 100.0})
+        router = saved["workloads"]["router"]
+        self.assertEqual(
+            {k: router[k] for k in ("median", "low", "high", "min", "p95", "cv_pct")},
+            {"median": 100.0, "low": 100.0, "high": 100.0, "min": 100.0, "p95": 100.0, "cv_pct": 0.0})
+        self.assertEqual(len(router["source_sha256"]), 64)
+        self.assertGreater(router["size_bytes"], 0)
+        if hasattr(os, "wait4"):
+            self.assertGreater(router["max_rss_kb"], 0)
         self.assertEqual((saved["samples"], saved["compiler"], saved["flags"]),
                          (5, "one", ["--unproved", "-O3"]))
         out, _ = self.bench(plan, "--baseline", str(self.saved))
         self.assertEqual(out.count("+0.0%, same"), len(bench.WORKLOADS))
+
+    def test_a_changed_workload_source_is_not_compared(self):
+        self.bench({"router": (100, None), "scalar": (100, None)}, "router", "scalar",
+                   "--save", str(self.saved))
+        data = json.loads(self.saved.read_text())
+        data["workloads"]["router"]["source_sha256"] = "0" * 64
+        self.saved.write_text(json.dumps(data))
+        out, _ = self.bench({"router": (500, None), "scalar": (100, None)}, "router", "scalar",
+                            "--baseline", str(self.saved))
+        self.assertIn("workload changed, not compared", out)
+        self.assertIn("+0.0%, same", out)
+
+    def test_a_legacy_format_1_baseline_still_compares(self):
+        self.bench({"router": (100, None)}, "router", "--save", str(self.saved))
+        data = json.loads(self.saved.read_text())
+        data["workloads"]["router"] = {"median": 100.0, "low": 100.0, "high": 100.0}
+        self.saved.write_text(json.dumps(data))
+        out, _ = self.bench({"router": (100, None)}, "router", "--baseline", str(self.saved))
+        self.assertIn("+0.0%, same", out)
+
+    def test_missing_perf_skips_honestly_without_fake_zeros(self):
+        with mock.patch.object(bench.shutil, "which", return_value=None):
+            out, err = self.bench({"router": (100, None)}, "router", "--perf", "--save", str(self.saved))
+        saved = json.loads(self.saved.read_text())
+        self.assertEqual(saved["perf_skipped"], "perf not found")
+        self.assertNotIn("instructions", saved["workloads"]["router"])
+        self.assertIn("perf: [SKIP] perf not found", out)
+        self.assertIn("[SKIP] perf stat: perf not found", err)
 
     def test_a_slower_workload_fails_and_is_named(self):
         self.bench({"router": (100, None), "scalar": (100, None)}, "router", "scalar",
@@ -108,9 +143,10 @@ class HarnessTests(unittest.TestCase):
     def test_the_first_round_is_thrown_away_and_the_order_changes(self):
         asked = []
 
-        def sample(program, name):
+        def sample(program, name, with_rusage=False):
             asked.append(name)
-            return 1000.0 if asked.count(name) == 1 else 1.0
+            val = 1000.0 if asked.count(name) == 1 else 1.0
+            return (val, 42) if with_rusage else val
 
         with mock.patch.object(bench, "sample", sample):
             times = bench.measure({"a": 0, "b": 0, "c": 0}, 8, 1)
@@ -132,7 +168,28 @@ class CompareTests(unittest.TestCase):
                 self.assertEqual(bench.compare(new, old, 10)[1], verdict)
 
     def test_the_summary_is_the_median_and_the_middle_half(self):
-        self.assertEqual(bench.summary([5, 1, 3, 2, 4]), {"median": 3, "low": 2, "high": 4})
+        self.assertEqual(
+            bench.summary([5, 1, 3, 2, 4]),
+            {"median": 3, "low": 2, "high": 4, "min": 1, "p95": 5, "cv_pct": 52.7046})
+
+    def test_parse_text_size_and_perf_stat(self):
+        self.assertEqual(bench.parse_text_size(
+            "   text\t   data\t    bss\t    dec\t    hex\tfilename\n  12345\t    512\t     64\t  12921\t   3279\ta.out\n"),
+            12345)
+        self.assertIsNone(bench.parse_text_size("not size output\n"))
+        sample_csv = (
+            "123456,,instructions:u,1000,100.00,1.20,insn per cycle\n"
+            "<not supported>,,branches:u,0,100.00,,\n"
+            "789,,branch-misses:u,1000,100.00,1.00,of all branches\n"
+        )
+        self.assertEqual(bench.parse_perf_stat(sample_csv), {"instructions": 123456, "branch_misses": 789})
+        only_branch = {
+            "machine": "cpu", "system": "Linux x86_64", "compiler": "c", "flags": ["--unproved", "-O3"],
+            "samples": 5, "workloads": {"router": {"median": 1.0, "low": 1.0, "high": 1.0, "branch_misses": 7}},
+        }
+        table, slower = bench.report(only_branch, None, 10)
+        self.assertEqual(slower, [])
+        self.assertIn("| router | n/a | n/a | n/a | n/a | n/a | 7 |", table)
 
 
 class WorkloadTests(unittest.TestCase):
