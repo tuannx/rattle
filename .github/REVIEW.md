@@ -27,6 +27,29 @@ The middle column is a proposal for what a program can see in a diff. What it fi
 
 Before a finding is written down, try to refute it: which input, which line, what comes out? If that can't be said, it is a question or it is left out. Don't repeat what stands on the pull request already, except while the bot is compared with another one: then it writes down all that it found.
 
+### Checks for cost, weak tests and later rounds
+
+- **Unbounded `O(N^2)` work.** On hot paths and on input from a stranger,
+  watch for work that grows with the square of the input size without a small,
+  enforced bound: scanning a growing list inside a loop over the same input,
+  repeated `remove(0)` or `insert(0, ...)` instead of a queue or one pass in
+  order, or rebuilding a string or buffer from scratch on each step. Name the
+  loop, the input that grows `N`, and the linear form instead.
+- **Concrete mutation fails the named test or proof.** For a fix, a guard or
+  a contract, pick one small change — swapping `<` with `<=`, `==` with `!=`,
+  `+` with `-`, `&&` with `||`, or removing the check — and confirm that the
+  named test or proof fails. If the mutant still passes, the test or contract
+  says too little. A mutant that fails to build or parse is not caught.
+- **Delta only on round 2 and later.** After the first review of a pull
+  request, read only the diff since the last reviewed commit and check that
+  each earlier finding is closed. Re-check unchanged lines only when the new
+  edit changes a caller or breaks an assumption the first review relied on.
+  Note the earlier commit under "What was checked".
+- **Settle repeated disagreement by running something.** After two rounds
+  without agreement on the same point, stop arguing in prose. Pick one input,
+  measurement, or small failing check that decides it, and record its command
+  and result.
+
 ## The form of the result
 
 One comment for each pull request, kept up to date. A program can read it: these lines are always there, in this order and as they are written here, with the full commit that was read.
