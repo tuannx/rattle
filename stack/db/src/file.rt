@@ -167,6 +167,11 @@ pub fn decode(bytes: &[u8]) -> Result<Tables, String> {
         if columns.is_empty() {
             return Err(format!("table {name}: no columns"));
         }
+        // SQL CREATE TABLE always sets not_null on a primary key; refuse a
+        // crafted file that clears that bit before reading any rows.
+        if let Some(pk) = columns.iter().find(|c| c.primary_key && !c.not_null) {
+            return Err(format!("table {name}: column {}: primary key must be NOT NULL", pk.name));
+        }
         let mut rows = Vec::new();
         let width = columns.len();
         let row_count = reader.len(width)?;

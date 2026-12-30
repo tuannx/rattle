@@ -499,6 +499,33 @@ fn a_crafted_file_with_a_good_sum_is_still_checked() {
 }
 
 #[test]
+fn a_primary_key_without_not_null_is_refused() {
+    // A crafted file with PRIMARY KEY (flag 1) and NOT NULL cleared (flag 2)
+    // is refused even when the table is empty, matching CREATE TABLE.
+    let mut empty_pk = Tables::new();
+    empty_pk.insert(
+        "a".into(),
+        Table::from_parts(vec![ColumnDef { name: "x".into(), ty: Type::Integer, primary_key: true, not_null: false }], Vec::new()),
+    );
+    assert!(file::decode(&file::encode(&empty_pk)).unwrap_err().contains("primary key must be NOT NULL"));
+    // The same crafted schema carrying a NULL row in the primary key is also refused.
+    let mut null_pk = Tables::new();
+    null_pk.insert(
+        "a".into(),
+        Table::from_parts(
+            vec![ColumnDef { name: "x".into(), ty: Type::Integer, primary_key: true, not_null: false }],
+            vec![vec![Value::Null]],
+        ),
+    );
+    assert!(file::decode(&file::encode(&null_pk)).unwrap_err().contains("primary key must be NOT NULL"));
+    // A normal SQL-created primary key (both flags set) still round-trips.
+    let mut valid = Tables::new();
+    run(&mut valid, "CREATE TABLE a (x INTEGER PRIMARY KEY)").unwrap();
+    run(&mut valid, "INSERT INTO a VALUES (1)").unwrap();
+    assert_eq!(file::decode(&file::encode(&valid)).unwrap(), valid);
+}
+
+#[test]
 fn save_recovers_from_regular_partial_file() {
     let path = scratch("preexisting_partial");
     let mut db = Database::open(&path).unwrap();
